@@ -28,7 +28,10 @@ end
 -- tail returns { text, total, truncated, anchored } or nil and an error.
 -- session_id and block_id are always passed explicitly: a block call that
 -- relies on defaults targets the script's own block, not the event's.
-function M.tail(session_id, block_id, max_bytes, cmd)
+-- `transform`, when given, is applied to the captured text before the command
+-- line is looked for (the recorder passes the redactor, so a redacted command
+-- record still matches the redacted pane text).
+function M.tail(session_id, block_id, max_bytes, cmd, transform)
   -- docs: reference/lua rex.call; method list from `rex api list`
   -- (com.superlogical.terminal.format, reference/lua rex.block.call table)
   local first, err = rex.call(TERMINAL .. ".format", {
@@ -64,6 +67,7 @@ function M.tail(session_id, block_id, max_bytes, cmd)
     -- The cut can land inside a UTF-8 character or a line.
     text = text:gsub("^[\128-\191]+", ""):gsub("^[^\n]*\n", "", 1)
   end
+  if transform then text = transform(text) end
   local anchored = false
   local first_line = cmd and cmd:match("^[^\n]*")
   if first_line and #first_line >= 3 then
