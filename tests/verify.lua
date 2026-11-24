@@ -1,13 +1,19 @@
 -- Assertions that run inside the real Rex Lua runtime. Driven by smoke.sh:
 --
---   rex do -s SESSION -b BLOCK tests/verify.lua dir=DATA_DIR phase=hook|actions
+--   rex do -s SESSION -b BLOCK tests/verify.lua dir=DATA_DIR phase=NAME
 --
 -- Phases:
 --   hook     the shell hook wrote the right records (needs commands sent first)
---   rerun    the pane executed what ledger_rerun typed
 --   actions  the ledger_* actions work against those records and the snippets
 --            the recorder wrote. rex.ui.pick is replaced by a stub that
 --            answers from a script, so no prompt reaches a connected app.
+--            Re-run is typed WITHOUT Enter here; smoke.sh then checks that the
+--            pane did not run it (phase norun).
+--   norun    after `actions`: the typed command has not been executed
+--   busy     while the pane runs a program: ledger_rerun refuses to type
+--   confirm  re-run with an explicit "yes" from the stubbed confirmation
+--   rerun    after `confirm`: the pane executed it exactly once more
+--   bench    search speed over a large generated ledger
 local here = debug.getinfo(1, "S").source:match("^@?(.*)/[^/]*$")
 local args = rex.args
 local dir = assert(args.dir, "dir=... is required")
@@ -98,8 +104,53 @@ elseif phase == "actions" then
   local jump, jerr = rex.invoke("ledger_jump", { id = rec.id })
   check("ledger_jump focuses the block", jump and jump.block_id == args.block, jerr)
 
-  local rr, rerr = rex.invoke("ledger_rerun", { id = one("echo rerun-target").id, block = args.block })
-  check("ledger_rerun writes into the pane", rr and rr.entered and rr.bytes_written and rr.bytes_written > 0, rerr)
+  -- Re-run: types without Enter by default; Enter needs a confirmation.
+  local target = one("echo rerun-target")
+  local rr, rerr = rex.invoke("ledger_rerun", { id = target.id, block = args.block })
+  check("ledger_rerun types into the pane", rr and rr.bytes_written and rr.bytes_written > 0, rerr)
+  check("ledger_rerun does not press Enter by default", rr and rr.entered == false)
+  local _, eerr = rex.invoke("ledger_rerun", { id = target.id, block = args.block, enter = true, force = true })
+  check("enter=true with no client to ask is an error, not a silent Enter", eerr ~= nil, eerr)
+  do
+    local real = rex.ui.pick
+    local asked = {}
+    rex.ui.pick = function(opts)
+      asked[#asked + 1] = opts
+      return "cancel"
+    end
+    local c, cerr = rex.invoke("ledger_rerun", { id = target.id, block = args.block, enter = true, force = true })
+    rex.ui.pick = real
+    check("enter=true asks first, showing the full command", asked[1] and asked[1].items[1].title:find("echo rerun-target", 1, true), cerr)
+    check("answering cancel sends nothing", c and c.cancelled == true and c.entered == false)
+  end
+
+  -- Redaction, forget and prune.
+  local secret = one("echo GITHUB_TOKEN=[REDACTED]")
+  local sout = secret and rex.invoke("ledger_output", { id = secret.id })
+  check("secret in the command is redacted by the hook", secret ~= nil)
+  check("secret in the snippet is redacted", sout and sout.text and not sout.text:find("ghp_abcdef", 1, true)
+    and sout.text:find("[REDACTED]", 1, true), sout and sout.text)
+  local after = one("echo after-restart")
+  local aout = after and rex.invoke("ledger_output", { id = after.id })
+  check("recorder restart: later commands still get snippets", aout and aout.text and aout.text:find("after-restart", 1, true))
+  local fm = one("echo forget-me")
+  local dry = rex.invoke("ledger_forget", { id = fm.id, confirm = false })
+  do
+    local real = rex.ui.pick
+    rex.ui.pick = function() return "no" end
+    dry = rex.invoke("ledger_forget", { id = fm.id })
+    rex.ui.pick = real
+  end
+  check("forget: declining deletes nothing", dry and dry.message == "cancelled" and dry.would_forget.commands == 1 and #by_cmd("echo forget-me") == 1)
+  local gone = rex.invoke("ledger_forget", { id = fm.id, confirm = true })
+  check("forget: confirm deletes the command and its snippet", gone and gone.forgotten.commands == 1 and #by_cmd("echo forget-me") == 0, gone and gone.message)
+  check("forget: other entries survive", #by_cmd("echo rerun-target") >= 1)
+  local _, ferr = rex.invoke("ledger_forget", {})
+  check("forget: needs a criterion", ferr ~= nil)
+  local pr = rex.invoke("ledger_prune", {})
+  check("prune runs (nothing is old enough)", pr and pr.pruned and pr.pruned.commands == 0)
+  local lst = rex.invoke("ledger_list", { limit = 5 })
+  check("ledger_list reports skipped lines", lst and lst.skipped == 0)
 
   -- ledger_search with rex.ui.pick stubbed: no prompt reaches a client.
   local picks = {}
@@ -124,9 +175,41 @@ elseif phase == "actions" then
   local items = actions.items({ { id = "x", cmd = "ls\nsecond", cwd = os.getenv("HOME") .. "/a", host = "h", actor = "agent", exit = 2, dur_ms = 2500, ts = os.time() * 1000 } })
   check("items: first line only, agent icon, exit detail", items[1].title == "ls" and items[1].icon == "gear"
     and items[1].detail:find("exit 2", 1, true) and items[1].subtitle:find("~/a", 1, true))
+elseif phase == "norun" then
+  check("typed command was not run without confirmation", #by_cmd("echo rerun-target") == 1, #by_cmd("echo rerun-target"))
+elseif phase == "busy" then
+  local target = one("echo rerun-target")
+  local res, err = rex.invoke("ledger_rerun", { id = target.id, block = args.block })
+  check("rerun refuses a pane that is running a program", res == nil and err and err:find("not waiting at a shell prompt", 1, true), err)
+elseif phase == "confirm" then
+  local target = one("echo rerun-target")
+  local real = rex.ui.pick
+  rex.ui.pick = function() return "run" end
+  local res, err = rex.invoke("ledger_rerun", { id = target.id, block = args.block, enter = true })
+  rex.ui.pick = real
+  check("confirmed re-run presses Enter", res and res.entered == true, err)
 elseif phase == "rerun" then
   -- Run after the pane had time to execute what ledger_rerun typed.
-  check("rerun ran the command again in the pane", #by_cmd("echo rerun-target") == 2, #by_cmd("echo rerun-target"))
+  check("rerun ran the command exactly once more in the pane", #by_cmd("echo rerun-target") == 2, #by_cmd("echo rerun-target"))
+elseif phase == "bench" then
+  -- 40,000 command records and 4,000 snippets, then time a search over them.
+  local n, t0 = 40000, os.clock()
+  local day = os.date("%Y-%m-%d")
+  rex.exec({ "mkdir", "-p", dir .. "/commands", dir .. "/snippets" })
+  local f = assert(io.open(dir .. "/commands/" .. day .. ".jsonl", "a"))
+  local base = os.time() * 1000
+  for i = 1, n do
+    f:write(string.format('{"v":1,"kind":"command","id":"bench.%d","ts":%d,"dur_ms":5,"exit":%d,"cmd":"echo bench-%d needle%d","trunc":false,"cwd":"/tmp/x","host":"h","actor":"human","session":"s","block":"b"}\n',
+      i, base - i, i % 7 == 0 and 1 or 0, i, i % 1000))
+  end
+  f:close()
+  local gen = os.clock() - t0
+  t0 = os.clock()
+  local hits = store.search(cfg, { query = "needle999", limit = 500 })
+  local search = os.clock() - t0
+  print(string.format("      bench: %d records generated in %.2fs; search over them %.2fs (%d hits)", n, gen, search, #hits))
+  check("search over 40k records returns results", #hits == 40, #hits)
+  check("search over 40k records takes under 5 s", search < 5, search)
 else
   error("unknown phase " .. phase, 0)
 end

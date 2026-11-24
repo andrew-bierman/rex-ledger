@@ -31,10 +31,14 @@ cleanup() {
 trap cleanup EXIT
 fail() { echo "SMOKE FAILED: $*" >&2; exit 1; }
 
+echo "== hook tests (no Rex server needed)"
+bash tests/hook.sh >"$RUN/hook-tests.out" 2>&1 || { sed 's/^/   /' "$RUN/hook-tests.out"; fail "tests/hook.sh"; }
+tail -1 "$RUN/hook-tests.out" | sed 's/^/   /'
+
 echo "== rex config check"
 rx config check tests/config.lua | tee "$RUN/check.out" | sed 's/^/   /'
 grep -q '^error' "$RUN/check.out" && fail "rex config check reported errors"
-grep -q '^actions: 5' "$RUN/check.out" || fail "expected 5 actions"
+grep -q '^actions: 7' "$RUN/check.out" || fail "expected 7 actions"
 
 echo "== rex config check via require(\"plugins.rex-ledger\") (the README install layout)"
 mkdir -p "$RUN/cfg/plugins"
@@ -42,7 +46,7 @@ ln -s "$ROOT" "$RUN/cfg/plugins/rex-ledger"
 echo 'require("plugins.rex-ledger").setup({ key = "ctrl+alt+h" })' >"$RUN/cfg/init.lua"
 rx config check "$RUN/cfg/init.lua" | tee "$RUN/check2.out" | sed 's/^/   /'
 grep -q '^error' "$RUN/check2.out" && fail "rex config check (plugins layout) reported errors"
-grep -q '^actions: 5' "$RUN/check2.out" && grep -q '^bindings: 1' "$RUN/check2.out" || fail "plugins layout: expected 5 actions and 1 binding"
+grep -q '^actions: 7' "$RUN/check2.out" && grep -q '^bindings: 1' "$RUN/check2.out" || fail "plugins layout: expected 7 actions and 1 binding"
 
 cat >"$RUN/rc.bash" <<RC
 export REX_LEDGER_DIR=$DATA
@@ -64,6 +68,8 @@ rx do "$ROOT/recorder.lua" --all --for 3m >"$RUN/recorder.out" 2>&1 &
 REC_PID=$!
 sleep 1.5
 
+# count_cmd TEXT: how many recorded commands have exactly this text.
+count_cmd() { cat "$DATA"/commands/*.jsonl 2>/dev/null | grep -c "\"cmd\":\"$1\","; }
 # count_records: command lines written so far.
 count() { cat "$DATA"/commands/*.jsonl 2>/dev/null | wc -l; }
 # send CMD: type a line, wait until the hook has recorded it (or 6 s pass).
@@ -94,6 +100,8 @@ send 'export CLAUDECODE=1'
 send 'true # as agent'
 send 'export REX_LEDGER_ACTOR=human'
 send 'true # forced human'
+send 'echo GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123'
+send 'echo forget-me'
 
 # The recorder snippets each command shortly after its prompt returns; wait
 # until every recorded command has one (up to 20 s).
@@ -101,14 +109,38 @@ snips() { cat "$DATA"/snippets/*.jsonl 2>/dev/null | wc -l; }
 for _ in $(seq 1 100); do [ "$(snips)" -ge "$(count)" ] && break; sleep 0.2; done
 [ "$(snips)" -ge "$(count)" ] || fail "recorder wrote $(snips) snippets for $(count) commands"
 
+echo "== recorder restart: commands sent after a restart still get snippets"
+kill "$REC_PID" 2>/dev/null; wait "$REC_PID" 2>/dev/null
+rx do "$ROOT/recorder.lua" --all --for 3m >>"$RUN/recorder.out" 2>&1 &
+REC_PID=$!
+sleep 1.5
+send 'echo after-restart'
+for _ in $(seq 1 100); do [ "$(snips)" -ge "$(count)" ] && break; sleep 0.2; done
+[ "$(snips)" -ge "$(count)" ] || fail "after restart: $(snips) snippets for $(count) commands"
+
 echo "== phase: hook"
 rx do -s "$SID" -b "$BID" tests/verify.lua dir="$DATA" phase=hook session="$SID" block="$BID" || fail "hook phase"
 
 echo "== phase: actions"
 rx do -s "$SID" -b "$BID" tests/verify.lua dir="$DATA" phase=actions session="$SID" block="$BID" || fail "actions phase"
+
+echo "== re-run safety: typed without Enter, refused while busy, Enter only after a confirmation"
 sleep 2
-echo "== phase: rerun"
+[ "$(count_cmd 'echo rerun-target')" = 1 ] || fail "re-run pressed Enter without a confirmation"
+rx capture -s "$SID" -b "$BID" | grep -v '^$' | tail -2 | grep -q 'echo rerun-target' || fail "re-run text is not waiting on the prompt line"
+rx do -s "$SID" -b "$BID" tests/verify.lua dir="$DATA" phase=norun session="$SID" block="$BID" || fail "norun phase"
+rx send -s "$SID" -b "$BID" "$(printf '\025')" # Ctrl-U: clear the typed line
+rx send -s "$SID" -b "$BID" $'sleep 6\r'
+sleep 1.5
+rx do -s "$SID" -b "$BID" tests/verify.lua dir="$DATA" phase=busy session="$SID" block="$BID" || fail "busy phase"
+for _ in $(seq 1 60); do rx capture -s "$SID" -b "$BID" | grep -v '^$' | tail -1 | grep -q '\$ *$' && break; sleep 0.3; done
+sleep 1
+rx do -s "$SID" -b "$BID" tests/verify.lua dir="$DATA" phase=confirm session="$SID" block="$BID" || fail "confirm phase"
+sleep 2
 rx do -s "$SID" -b "$BID" tests/verify.lua dir="$DATA" phase=rerun session="$SID" block="$BID" || fail "rerun phase"
+
+echo "== phase: bench"
+rx do -s "$SID" -b "$BID" tests/verify.lua dir="$RUN/bench" phase=bench session="$SID" block="$BID" || fail "bench phase"
 
 echo "== recorder log"
 sed 's/^/   /' "$RUN/recorder.out"
