@@ -1,0 +1,14 @@
+# Dev tasks. Run with `mise run <task>`. No tools are pinned: the plugin is
+# plain Lua run by Rex itself, and the tests need only bash, rex and sqlite-free
+# coreutils.
+[env]
+# Never use /tmp (RAM). Tests and tools create scratch files here.
+TMPDIR = "{{env.HOME}}/.cache/rex-ledger/tmp"
+
+[tasks.check]
+description = "Validate the plugin with the Rex config checker"
+run = "mkdir -p $TMPDIR && rex config check tests/config.lua"
+
+[tasks.test]
+description = "Run the unit and smoke tests against a throwaway Rex session"
+run = "mkdir -p $TMPDIR && bash tests/smoke.sh"
