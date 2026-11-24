@@ -71,15 +71,22 @@ Snippets live in their own file because they are large: search reads every
 | `ts` | Start of the command, epoch milliseconds. |
 | `dur_ms` | Wall-clock time between preexec and the next prompt. |
 | `exit` | `$?` of the command line (last pipeline element). |
-| `cmd` | The command line as typed (whole line, may hold `;` and newlines). Cut at 2000 bytes, then `trunc` is true. |
+| `cmd` | The command line as typed, **after redaction** (whole line, may hold `;` and newlines). Cut at `REX_LEDGER_MAX_CMD` bytes (default 2000, never inside a UTF-8 character) and further until the whole record is at most 4000 bytes; then `trunc` is true. |
 | `cwd` | Directory **after** the command ran (`cd` shows the new one). |
 | `host`, `user`, `shell`, `pid`, `tty` | Where it ran. `pid` is the shell's. |
 | `session`, `block` | `REX_SESSION` / `REX_BLOCK` from Rex's pane environment, or `null` outside Rex. |
 | `actor` | `human` or `agent`. |
 | `actor_src` | `default` (assumed human), `env:NAME` (from an env var), `env:REX_LEDGER_ACTOR` (explicit). |
 
-A line is always under 4 KiB and written with a single `printf` to a file
-opened `O_APPEND`, so concurrent shells do not interleave.
+A line is at most 4000 bytes: every field is cut by bytes (`LC_ALL=C`), the
+line is built in a variable, and the command is shrunk until it fits (JSON
+escaping can double it). It is written with a single `printf` to a file opened
+`O_APPEND`; below the 4096-byte stdio buffer that is one `write(2)`, so
+concurrent shells do not interleave. An earlier version cut by characters, so
+long multibyte or quote-heavy commands made lines of 12 KB that bash split into
+several writes and interleaved (reproduced by review; `tests/hook.sh` now runs 8
+shells and fails on any unparseable line). The store skips unparseable lines
+and now counts them (`skipped`).
 
 ### `snippet` record (recorder)
 
@@ -132,6 +139,7 @@ newest wins.
 
 ## Decisions
 
+0. **Secrets (see README "Secrets and privacy").** Command lines are redacted in the hook before the single write, snippets in the recorder before they are stored; lines kept out of history are not recorded (HISTCMD: a line that was added keeps the prompt's number while it runs, a hidden one runs with one less, so `history 1` is never trusted for a hidden line; bash-preexec strips `ignorespace`, so leading-space lines are skipped there). Directories are mode 700. Redaction is regex based and best effort. Considered and not done: using gitleaks or trufflehog rules as the pattern source (a Go binary per snippet, own rule format); their lists are a place to copy prefixes from.
 1. **JSONL is the system of record, written by the shell.** Durable when Rex or the recorder is down; greppable; one atomic append. The recorder only adds snippets.
 2. **Not OSC 7501** (program status) as the channel: `done`/`error` records show as unseen indicators in the session picker and tab headers and collide with real programs (claude-code), values are limited to `[A-Za-z0-9_.,+/=-]` with a 2 KiB base64 message, and events are lost when nothing is attached (DOCS).
 3. **OSC 7 at each prompt is the "command finished" trigger.** `terminal.pwd_changed` already fires then, and it reports the directory, which Rex shows. Only emitted when `REX_BLOCK` is set; `REX_LEDGER_OSC7=0` disables it.
@@ -139,7 +147,7 @@ newest wins.
 5. **Actor is a hint, not a fact.** `REX_LEDGER_ACTOR` wins, then `AI_AGENT` and `CLAUDECODE` (both present in the agent shell this was built in; extend with `REX_LEDGER_AGENT_VARS`), else `human` with `actor_src: default`. A `rex send` into a pane is recorded as `human` unless the pane's shell was told otherwise (`rex_ledger_actor agent`). Agents whose commands run in a non-interactive shell are not seen by the hook at all.
 6. **No `/proc` ancestor walk** for actor detection: untested against real agent shells, and no data says it beats the env markers.
 7. **Actions**: names are lowercase letters and underscores, each declares an `args` schema, only `ctx.session_id` and `ctx.block_id` are read, prompts occur only inside `run`. The palette flow is `ledger_search` -> pick an entry -> pick `rerun`/`jump`/`output`. The same operations exist as id-taking actions (`ledger_rerun`, `ledger_jump`, `ledger_output`, `ledger_list`) so scripts and tests need no prompt.
-8. **Re-run types, and presses Enter only when safe**: not for multi-line commands and not for ones cut at record time (`trunc`).
+8. **Re-run types, and presses Enter only after a yes**: by default it only types the command onto the prompt line. Enter needs an on-screen confirmation showing the full command and the directories (or `confirm=true` from a caller that already asked), is never pressed for multi-line or cut commands, and nothing is typed unless `terminal.process` says the pane's foreground process is its shell. The recorded `cwd` is the directory after the command ran, so the confirmation shows it next to the pane's own.
 9. **Output action** returns the snippet as the action result (JSON on the CLI) and, with `view=true`, writes `~/.cache/rex-ledger/view/<id>.txt` and opens it in a pager window (`less -R` by default) because Rex has no panel, toast or clipboard-write API for Lua.
 10. **Config via `setup{}` plus env vars.** The recorder is another process and cannot see `setup{}`, so data dir and snippet size are env-configurable and the recorder also takes `key=value` args.
 
@@ -148,7 +156,7 @@ newest wins.
 | Candidate | Verdict | Why |
 | --- | --- | --- |
 | **Atuin** 18.25.1 (structured shell history: exit, duration, cwd, host, sync, MCP server) | **Extend** (not adopted as the store, not rejected) | OBSERVED: `atuin history start --author X --author-kind user\|agent --intent T -- CMD` and `atuin history end --exit N --duration NS ID` exist; the SQLite `history` table has id, timestamp (ns), duration (ns), exit, command, cwd, session, hostname (`host:user`), author, intent, shell, author_kind (agent = 2), `UNIQUE(timestamp, cwd, command)`. `sqlite3` reads it from Lua through `rex.exec{"sqlite3","-json",db,sql}`. Gaps: **no Rex block or session ids, no output snippet, no extension column** (the schema is Atuin's own), no JSON mode in `atuin history list`/`search`, no event stream for replay, and it writes to `~/.atuin` despite `XDG_*` being set (`ATUIN_CONFIG_DIR`/`ATUIN_DB_PATH` untested). It does cover what we also store: command, exit, duration, cwd, host and an author marker, with mature hooks. So we keep our JSONL (it must carry block/session/snippet) and treat Atuin as an optional read-only importer through a sqlite3 sidecar and a better `author_kind` source. **Not built**; roadmap. Atuin's own bash hook is bash-preexec, which `hooks/ledger.sh` cooperates with. |
-| **bash-preexec** (rcaloras, MIT; also used by Atuin and ble.sh) | **Cooperate, do not vendor** | `ledger.sh` detects it (`bash_preexec_imported`) and registers in `preexec_functions`/`precmd_functions`; OBSERVED working with the upstream file. Without it, the hook uses a DEBUG trap and `PROMPT_COMMAND` (about 40 lines), which avoids a hard dependency and a vendored copy with its own licence notice. |
+| **bash-preexec** (rcaloras, MIT; also used by Atuin and ble.sh) | **Cooperate, do not vendor** | `ledger.sh` detects it (`bash_preexec_imported`) and registers in `preexec_functions`/`precmd_functions`; tested by `tests/hook.sh` against an upstream copy (skipped when none is found). Requiring it outright was considered and rejected: it would add a hard dependency and still not give hidden-line or `$?` handling for free (it removes `ignorespace`). Without it, the hook uses a DEBUG trap and `PROMPT_COMMAND` (about 40 lines), which avoids a hard dependency and a vendored copy with its own licence notice. |
 | **zsh hook arrays** (`preexec_functions`, `precmd_functions`, `zsh/datetime`) | Use | Documented zsh builtins. **UNTESTED**: zsh is not installed here. |
 | **SQLite** as the store | Reject for v1 | The shell hook would fork `sqlite3` per command and fight WAL locking across panes; a single `O_APPEND` write has neither problem. SQLite is fine for a derived index later. |
 | **rex.json**, **rex.exec**, **rex.ui**, **rex.layout**, Lua stdlib `io`/`os` | Use | Rex built-ins; no JSON parser, process runner or picker was written. `rex.exec{"mkdir","-p"}` stands in for the missing Lua mkdir. |
@@ -158,13 +166,14 @@ newest wins.
 
 ## Limits and risks
 
-- **Linux and bash only were exercised.** macOS (BSD `date`, bash 3.2 without `EPOCHREALTIME`) is not supported by the hook; bash >= 5.0 is required.
+- **Linux and bash only were exercised.** macOS (BSD `date`, bash 3.2 without `EPOCHREALTIME`) is not supported by the hook; bash >= 5.0 is required and the hook refuses to load on older bash.
 - Records are per command *line*, not per pipeline stage; `exit` is `$?`.
 - Snippets are per prompt: a prompt that returns before a long background job's output arrives gets a snippet of what was there.
 - `format` pulls the whole scrollback into a server-side blob each time (OBSERVED fine for ~40 KB; cost on a full 64 MiB scrollback is **unmeasured**).
-- Search reads every day file in the window on each call (30 days by default). Fast for thousands of records; not benchmarked at millions.
+- Search reads every day file in the window on each call (30 days by default). `tests/smoke.sh` times a 40,000-record search; millions are not benchmarked. Retention (`retention_days` 365, `snippet_retention_days` 30, `max_snippets_per_day` 5000) is applied by `ledger_prune` and when the recorder starts; the recorder's bookkeeping is bounded (5000 remembered ids, 50 queued commands per pane).
 - Top-level script code ran twice in one `rex do` process in the spike (cause unknown); the recorder keeps a `done` set so a second registration is harmless. Not observed again here.
-- One manual run lost a hook record for a command sent right after the recorder started; two full smoke runs and the hook variants did not reproduce it. Not explained.
+- One manual run lost a hook record for a command sent right after the recorder started; two full smoke runs and the hook variants did not reproduce it. Not explained. Candidate cause, unproven: that record was the first long line after the character-count cap bug (fixed), or a hidden-line skip.
+- A snippet is matched to a command only by prompt timing. The recorder keeps a queue per pane and marks snippets taken after other commands finished as `late`, but an empty Enter still snippets the previous command again at the next prompt; command-scoped capture is still roadmap item 1.
 - Remote hosts: a hook on an ssh host writes to that host's disk. Merging is not built.
 
 ## Roadmap (not built)
@@ -174,4 +183,4 @@ newest wins.
 3. Command-block view and a composer that reads `ledger_list`. Neither has a Lua UI surface today (Rex has no panel API), so they wait for one or for a block plugin protocol.
 4. Atuin importer (read-only, sqlite3 sidecar) and `author_kind` lookup.
 5. A wrapper (`rex-ledger-run`) or an agent-tool hook so commands run by agents in non-interactive shells are recorded too.
-6. Pruning old day files (`days` only limits what search reads).
+6. Scheduled pruning (today: `ledger_prune` and recorder start) and an SQLite/FTS index.
