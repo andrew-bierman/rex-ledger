@@ -94,11 +94,28 @@ function M.at_prompt(ctx, block_id)
   if res == nil then return false, "cannot inspect the pane: " .. tostring(err) end
   local fg, child = res.foreground, res.child
   if not fg then return false, "the pane has no foreground process" end
-  local is_shell = (child and fg.pid == child.pid) or SHELLS[fg.name or ""]
+  -- Only the process name counts. fg.pid == child.pid proves nothing: a pane
+  -- started with shell="none" (a pager, vim, a REPL) has that too.
+  local name = (fg.name or ""):gsub("^%-", "") -- login shells show as "-bash"
+  local is_shell = SHELLS[name]
   if not is_shell then
     return false, "the pane is running " .. tostring(fg.name) .. ", not waiting at a shell prompt"
   end
   return true, fg.cwd
+end
+
+-- The confirmation dialog shows at most this many bytes of a command. Enter is
+-- never pressed for a longer one, so what was shown is always all of it.
+local SHOW_MAX = 500
+
+-- enter_refusal(rec) -> reason, or nil when Enter may be pressed for rec.cmd.
+-- Any control character (newline, CR, tab, ESC, ...) could act as a keypress
+-- or hide text in the dialog, so none is allowed.
+function M.enter_refusal(rec)
+  if rec.trunc then return "the command was cut when recorded" end
+  if rec.cmd:find("[%c]") then return "the command contains a control character (newline, CR, tab, ESC...)" end
+  if #rec.cmd > SHOW_MAX then return "the command is longer than " .. SHOW_MAX .. " bytes, more than the confirmation shows" end
+  return nil
 end
 
 -- confirm_run asks, with the full command and directory on screen, whether to
@@ -111,7 +128,7 @@ function M.confirm_run(rec, pane_cwd)
     items = {
       {
         id = "run",
-        title = shorten(rec.cmd:gsub("\n", " ⏎ "), 500),
+        title = rec.cmd, -- whole command: enter_refusal guarantees it fits
         subtitle = "recorded in " .. home_relative(rec.cwd or "?") .. " (after it ran); will run in "
           .. home_relative(pane_cwd or "the pane's current directory") .. (differs and "  <-- different" or ""),
         detail = "Enter is pressed for you",
@@ -131,9 +148,10 @@ end
 -- the text waits on the prompt line for you to read and press Enter. With
 -- opts.enter it also presses Enter, but only after an explicit yes: either
 -- opts.confirm == true (a caller that already asked) or an on-screen confirm.
--- It never presses Enter for multi-line commands or ones cut when recorded,
--- and it refuses to type at all unless the pane is at a shell prompt
--- (opts.force overrides that check).
+-- It never presses Enter for commands the confirmation cannot show in full,
+-- ones with control characters, ones cut when recorded, or when the pane is
+-- not at a shell prompt (even with opts.force, which only allows typing). It
+-- refuses to type at all unless the pane is at a shell prompt.
 function M.rerun(ctx, rec, opts)
   opts = opts or {}
   local block_id = opts.block or ctx.block_id
@@ -143,7 +161,8 @@ function M.rerun(ctx, rec, opts)
     return nil, pane_cwd .. " (pass force=true to type anyway)"
   end
   if not at then pane_cwd = nil end
-  local enter = opts.enter == true and not rec.cmd:find("\n") and not rec.trunc
+  local refusal = opts.enter == true and (M.enter_refusal(rec) or (not at and "the pane is not at a shell prompt")) or nil
+  local enter = opts.enter == true and refusal == nil
   if enter and opts.confirm ~= true then
     local yes, cerr = M.confirm_run(rec, pane_cwd)
     if cerr then return nil, cerr end
@@ -164,6 +183,7 @@ function M.rerun(ctx, rec, opts)
     id = rec.id,
     block_id = block_id,
     entered = enter,
+    enter_refused = refusal,
     bytes_written = res.bytes_written,
     recorded_cwd = rec.cwd,
     pane_cwd = pane_cwd,
@@ -358,13 +378,23 @@ function M.define(cfg)
     description = "Delete recorded commands (and their snippets) by id, query, age or all. Shows what would go and asks first; confirm=true skips the question.",
     args = { id = "string?", query = "string?", before_days = "integer?", all = "boolean?", confirm = "boolean?" },
     run = function(ctx, args)
-      if not (args.id or args.query or args.before_days or args.all) then
+      -- Empty and zero values are truthy in Lua; treat them as mistakes, not as
+      -- "match everything".
+      local query = args.query
+      if query == "" then query = nil end
+      local id = args.id
+      if id == "" then fail("id is empty") end
+      if args.before_days ~= nil and args.before_days < 1 then fail("before_days must be 1 or more") end
+      if args.all and (id or query or args.before_days) then
+        fail("all=true cannot be combined with id=, query= or before_days=")
+      end
+      if not (id or query or args.before_days or args.all) then
         fail("say what to forget: id=, query=, before_days= or all=true")
       end
       local cutoff = args.before_days and (os.time() - args.before_days * 86400) * 1000
-      local q = args.query and args.query:lower()
+      local q = query and query:lower()
       local function match(r)
-        if args.id and r.id ~= args.id then return false end
+        if id and r.id ~= id then return false end
         if cutoff and (r.ts or 0) >= cutoff then return false end
         if q and not ((r.cmd or ""):lower():find(q, 1, true) or (r.cwd or ""):lower():find(q, 1, true)) then return false end
         return true

@@ -147,6 +147,56 @@ elseif phase == "actions" then
   check("forget: other entries survive", #by_cmd("echo rerun-target") >= 1)
   local _, ferr = rex.invoke("ledger_forget", {})
   check("forget: needs a criterion", ferr ~= nil)
+  -- forget refuses empty / zero / conflicting filters (nothing is deleted).
+  local before_n = #store.search(cfg, { days = 3650, limit = 100000 })
+  for label, fargs in pairs({
+    ["empty query"] = { query = "", confirm = true },
+    ["before_days=0"] = { before_days = 0, confirm = true },
+    ["negative before_days"] = { before_days = -5, confirm = true },
+    ["all with query"] = { all = true, query = "x", confirm = true },
+    ["all with id"] = { all = true, id = "x", confirm = true },
+    ["empty id"] = { id = "", confirm = true },
+  }) do
+    local fres, ferr2 = rex.invoke("ledger_forget", fargs)
+    check("forget refuses " .. label, fres == nil and ferr2 ~= nil, ferr2)
+  end
+  check("forget refusals deleted nothing", #store.search(cfg, { days = 3650, limit = 100000 }) == before_n)
+
+  -- Enter is withheld for anything the dialog cannot show or that could act as a key.
+  for label, cmd in pairs({ cr = "echo a\rb", tab = "echo a\tb", esc = "echo \27[A", nl = "echo a\nb",
+    long = "echo " .. string.rep("x", 600) }) do
+    check("enter refused: " .. label, actions.enter_refusal({ cmd = cmd }) ~= nil)
+  end
+  check("enter refused: trunc", actions.enter_refusal({ cmd = "echo", trunc = true }) ~= nil)
+  check("enter allowed: plain command", actions.enter_refusal({ cmd = "echo rerun-target" }) == nil)
+
+  -- at_prompt trusts the process name only, not fg.pid == child.pid.
+  do
+    local real_call = rex.call
+    local function with(res)
+      rex.call = function() return res end
+      local ok, why = actions.at_prompt({ session_id = "s" }, "b")
+      rex.call = real_call
+      return ok, why
+    end
+    check("at_prompt: vim started directly (fg == child) is not a prompt",
+      with({ foreground = { pid = 5, name = "vim" }, child = { pid = 5 } }) == false)
+    check("at_prompt: bash is a prompt", with({ foreground = { pid = 5, name = "bash", cwd = "/" }, child = { pid = 5 } }) == true)
+    check("at_prompt: login shell -bash is a prompt", with({ foreground = { pid = 5, name = "-bash", cwd = "/" } }) == true)
+  end
+
+  -- The snippet redactor covers what the hook covers.
+  do
+    local redact = require("rex_ledger.redact")
+    for _, t in ipairs({ "mysql -u r -pZZSECRET db", "MYSQL -PZZSECRET db", "sshpass -p ZZSECRET ssh h",
+      "curl -s -u u:ZZSECRET http://h", "tool --password ZZSECRET x", "tool --api-key ZZSECRET x",
+      "GHP_abcdefghijklmnopqrstuvwxyz0123",
+      "$ echo mysql -pZZSECRET db\nmysql -pZZSECRET db\n$ curl -u u:ZZSECRET h\ncurl -u u:ZZSECRET h" }) do
+      local out = redact.redact(t)
+      check("redact.lua: " .. t, not out:find("ZZSECRET", 1, true) and not out:find("abcdefghijkl", 1, true), out)
+    end
+  end
+
   local pr = rex.invoke("ledger_prune", {})
   check("prune runs (nothing is old enough)", pr and pr.pruned and pr.pruned.commands == 0)
   local lst = rex.invoke("ledger_list", { limit = 5 })
