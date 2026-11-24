@@ -1,0 +1,172 @@
+#!/usr/bin/env bash
+# Hook tests that need no Rex server: they run the shell hook in real
+# interactive bash processes (commands piped to `bash -i`) against scratch data
+# directories under ~/.cache/rex-ledger, then check the files. Run directly or
+# from smoke.sh.
+#
+# Covers: records and quoting, secret redaction, lines hidden from history
+# (ignorespace, ignoredups, first command hidden), opt-out lists, byte caps,
+# file modes, string and array PROMPT_COMMAND, upstream bash-preexec (when a
+# copy is found), a simulated old bash, and 8 shells appending concurrently.
+#
+# NOT covered: zsh (not installed), real bash 3/4 (simulated with
+# REX_LEDGER_FAKE_BASH_MAJOR), macOS.
+set -u
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+BASE=$HOME/.cache/rex-ledger/hooktest-$$
+mkdir -p "$BASE" || exit 2
+export TMPDIR=$HOME/.cache/rex-ledger/tmp
+mkdir -p "$TMPDIR"
+trap 'rm -rf "$BASE"' EXIT
+FAILS=0
+ok() { echo "ok    $1"; }
+bad() { echo "FAIL  $1${2:+: $2}"; FAILS=$((FAILS + 1)); }
+check() { if eval "$2"; then ok "$1"; else bad "$1" "${3-}"; fi; }
+
+# validate_dir DIR: prints "<lines> <invalid> <longest_bytes> <invalid_utf8>".
+validate_dir() {
+  python3 -I - "$1" <<'PY'
+import glob, json, sys
+n = bad = longest = utf = 0
+for f in glob.glob(sys.argv[1] + "/commands/*.jsonl"):
+    data = open(f, "rb").read()
+    for raw in data.split(b"\n"):
+        if not raw:
+            continue
+        n += 1
+        longest = max(longest, len(raw) + 1)
+        try:
+            json.loads(raw.decode("utf-8"))
+        except UnicodeDecodeError:
+            utf += 1
+            bad += 1
+        except Exception:
+            bad += 1
+print(n, bad, longest, utf)
+PY
+}
+
+# cmds_of DIR: the recorded "cmd" values, one per line, in file order.
+cmds_of() {
+  python3 -I - "$1" <<'PY'
+import glob, json, sys
+for f in sorted(glob.glob(sys.argv[1] + "/commands/*.jsonl")):
+    for raw in open(f, "rb").read().split(b"\n"):
+        if raw:
+            print(json.loads(raw)["cmd"].replace("\n", "\\n"))
+PY
+}
+
+# run_shell NAME RC_EXTRA < commands: runs an interactive bash with the hook
+# sourced after RC_EXTRA; data goes to $BASE/NAME. Prints nothing.
+run_shell() {
+  local name=$1 extra=${2-} d=$BASE/$1
+  mkdir -p "$d"
+  cat >"$d/rc.bash" <<RC
+export REX_LEDGER_DIR=$d/data
+HISTFILE=$d/hist
+unset PROMPT_COMMAND CLAUDECODE AI_AGENT REX_LEDGER_ACTOR REX_BLOCK REX_SESSION
+$extra
+source $ROOT/hooks/ledger.sh
+PS1='\$ '
+RC
+  [ -e "$d/hist" ] || printf 'echo old1\necho old2\n' >"$d/hist"
+  bash --rcfile "$d/rc.bash" -i >"$d/out" 2>&1
+}
+
+echo "== basics, redaction, privacy"
+printf '%s\n' 'echo hi "q" \\ back' 'false' 'export SECRET_TOKEN=sk-live-abc123' \
+  'mysql -u root -pHunter2pass db' 'curl -H "Authorization: Bearer ghp_abcdefghijklmnopqrstuvwxyz0123" x' \
+  'echo AKIAABCDEFGHIJKLMNOP' 'git clone https://u:pw123@example.com/r.git' 'mkdir -pv a' \
+  'run --password hunter2 now' 'exit' | run_shell basic ''
+C=$(cmds_of "$BASE/basic/data")
+check "quotes and backslashes survive" '[[ $C == *"echo hi \"q\" \\\\ back"* ]]'
+check "SECRET_TOKEN value redacted" '[[ $C == *"export SECRET_TOKEN=[REDACTED]"* && $C != *abc123* ]]' "$C"
+check "mysql -p password redacted" '[[ $C == *"-p[REDACTED] db"* && $C != *Hunter2pass* ]]'
+check "bearer and ghp token redacted" '[[ $C != *ghp_abcdefghijklmnop* ]]'
+check "AKIA key redacted" '[[ $C != *AKIAABCDEFGHIJKLMNOP* ]]'
+check "url password redacted" '[[ $C != *pw123* ]]'
+check "--password value redacted" '[[ $C != *hunter2* ]]'
+check "mkdir -pv is not mistaken for a password" '[[ $C == *"mkdir -pv a"* ]]'
+check "data dir is mode 700" '[ "$(stat -c %a "$BASE/basic/data")" = 700 ]'
+check "day file is mode 600" '[ "$(stat -c %a "$BASE"/basic/data/commands/*.jsonl)" = 600 ]'
+read -r n bad _ <<<"$(validate_dir "$BASE/basic/data")"
+check "all lines parse" '[ "$bad" = 0 ]'
+
+printf '%s\n' 'echo plain' 'exit' | run_shell noredact 'export REX_LEDGER_REDACT=0'
+printf '%s\n' 'export MY_TOKEN=visible-value' 'exit' | run_shell noredact2 'export REX_LEDGER_REDACT=0'
+check "REX_LEDGER_REDACT=0 keeps the text" '[[ $(cmds_of "$BASE/noredact2/data") == *visible-value* ]]'
+printf '%s\n' 'echo ZZ-9999-ZZ' 'exit' | run_shell extra 'export REX_LEDGER_REDACT_EXTRA="(ID=)ZZ-[0-9]+-ZZ
+(echo )ZZ-[0-9]+-ZZ"'
+check "REX_LEDGER_REDACT_EXTRA pattern applies" '[[ $(cmds_of "$BASE/extra/data") == *"echo [REDACTED]"* ]]' "$(cmds_of "$BASE/extra/data")"
+
+echo "== hidden history lines"
+printf '%s\n' ' echo hidden-first' 'echo shown-1' ' export SECRET_TOKEN=sk-live-abc123' ' echo hidden-3' 'echo shown-2' 'echo shown-2' 'exit' |
+  run_shell hide 'HISTCONTROL=ignoreboth'
+C=$(cmds_of "$BASE/hide/data")
+check "ignoreboth: hidden commands are not recorded" '[[ $C != *hidden* && $C != *sk-live* ]]' "$C"
+check "ignoreboth: first hidden command did not pick up stale history" '[[ $C != *old2* && $C != *old1* ]]' "$C"
+check "ignoreboth: shown commands are recorded" '[[ $C == *shown-1* && $C == *shown-2* ]]'
+check "ignoredups: the repeat is not recorded twice" '[ "$(grep -c shown-2 <<<"$C")" = 1 ]'
+printf '%s\n' ' echo hidden-a' 'echo shown-a' 'exit' | run_shell hide2 'HISTCONTROL=ignorespace'
+C=$(cmds_of "$BASE/hide2/data")
+check "ignorespace: hidden skipped, shown recorded" '[[ $C != *hidden* && $C == *shown-a* && $C != *old2* ]]' "$C"
+printf '%s\n' ' echo hidden-opt' 'exit' | run_shell hide3 'HISTCONTROL=ignorespace; export REX_LEDGER_HIDDEN=1'
+check "REX_LEDGER_HIDDEN=1 opts in to hidden lines" '[[ $(cmds_of "$BASE/hide3/data") == *hidden-opt* ]]'
+
+echo "== opt-out lists"
+printf '%s\n' 'pass show x' 'echo kept' 'cd /var/tmp' 'echo in-ignored-dir' 'exit' |
+  run_shell ign 'export REX_LEDGER_IGNORE_CMDS="pass gpg"; export REX_LEDGER_IGNORE_DIRS=/var/tmp'
+C=$(cmds_of "$BASE/ign/data")
+check "ignored command is not recorded" '[[ $C != *"pass show"* && $C == *"echo kept"* ]]' "$C"
+check "ignored directory is not recorded" '[[ $C != *in-ignored-dir* ]]' "$C"
+
+echo "== byte caps and concurrency"
+EMOJI=$(printf '\xf0\x9f\x98\x80%.0s' $(seq 1 1909))
+printf '%s\n' "echo $EMOJI" "echo $(printf 'a"%.0s' $(seq 1 3000))" 'exit' | run_shell caps ''
+read -r n bad longest utf <<<"$(validate_dir "$BASE/caps/data")"
+check "long multibyte and quote-heavy commands: 2 records, all valid JSON" '[ "$n" = 2 ] && [ "$bad" = 0 ]' "n=$n bad=$bad"
+check "no line is longer than 4096 bytes" '[ "$longest" -le 4096 ]' "longest=$longest"
+check "the cut never splits a UTF-8 character" '[ "$utf" = 0 ]'
+check "cut commands are flagged trunc" '[ "$(grep -c "\"trunc\":true" "$BASE"/caps/data/commands/*.jsonl)" = 2 ]'
+
+mkdir -p "$BASE/conc"
+LONG=$(printf '\xe2\x82\xac "x" \\ %.0s' $(seq 1 600))
+pids=()
+for s in 1 2 3 4 5 6 7 8; do
+  (
+    for i in $(seq 1 15); do printf 'echo %s-%s %s\n' "$s" "$i" "$LONG"; done
+    echo exit
+  ) | REX_LEDGER_DIR=$BASE/conc/data bash --rcfile <(printf 'unset PROMPT_COMMAND\nHISTFILE=/dev/null\nsource %s/hooks/ledger.sh\nPS1=\n' "$ROOT") -i >/dev/null 2>&1 &
+  pids+=($!)
+done
+wait "${pids[@]}"
+read -r n bad longest utf <<<"$(validate_dir "$BASE/conc/data")"
+check "8 shells x 15 long commands: 120 records" '[ "$n" = 120 ]' "n=$n"
+check "concurrent appends: no unparseable line" '[ "$bad" = 0 ]' "bad=$bad"
+check "concurrent appends: longest line <= 4096 bytes" '[ "$longest" -le 4096 ]' "longest=$longest"
+
+echo "== PROMPT_COMMAND forms and bash-preexec"
+printf '%s\n' 'echo from-string' 'exit' | run_shell pcs 'PROMPT_COMMAND="true"'
+check "string PROMPT_COMMAND" '[[ $(cmds_of "$BASE/pcs/data") == *from-string* ]]'
+printf '%s\n' 'echo from-array' ' echo hidden-array' 'exit' | run_shell pca 'PROMPT_COMMAND=(true "true")
+HISTCONTROL=ignorespace'
+C=$(cmds_of "$BASE/pca/data")
+check "array PROMPT_COMMAND" '[[ $C == *from-array* && $C != *hidden-array* && $C != *old2* ]]' "$C"
+BP=${REX_LEDGER_BASH_PREEXEC:-$HOME/.cache/rex-ledger/test/bash-preexec.sh}
+if [ -r "$BP" ]; then
+  printf '%s\n' 'echo via-bp' ' echo hidden-bp' 'echo via-bp-2' 'exit' | run_shell bp "HISTCONTROL=ignorespace
+source $BP"
+  C=$(cmds_of "$BASE/bp/data")
+  check "upstream bash-preexec" '[[ $C == *via-bp* && $C == *via-bp-2* ]]' "$C"
+  check "bash-preexec: hidden line not recorded, no stale history" '[[ $C != *hidden-bp* && $C != *old2* ]]' "$C"
+else
+  echo "skip  bash-preexec (no copy at $BP; set REX_LEDGER_BASH_PREEXEC)"
+fi
+
+echo "== unsupported shells"
+printf '%s\n' 'echo nope' 'exit' | run_shell old 'export REX_LEDGER_FAKE_BASH_MAJOR=4'
+check "old bash (simulated): one-line notice, nothing recorded" 'grep -q "too old" "$BASE/old/out" && [ ! -e "$BASE/old/data/commands" ]'
+
+echo
+if [ "$FAILS" = 0 ]; then echo "HOOK TESTS PASSED"; else echo "$FAILS HOOK TEST(S) FAILED"; exit 1; fi
