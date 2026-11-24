@@ -36,6 +36,14 @@ rx config check tests/config.lua | tee "$RUN/check.out" | sed 's/^/   /'
 grep -q '^error' "$RUN/check.out" && fail "rex config check reported errors"
 grep -q '^actions: 5' "$RUN/check.out" || fail "expected 5 actions"
 
+echo "== rex config check via require(\"plugins.rex-ledger\") (the README install layout)"
+mkdir -p "$RUN/cfg/plugins"
+ln -s "$ROOT" "$RUN/cfg/plugins/rex-ledger"
+echo 'require("plugins.rex-ledger").setup({ key = "ctrl+alt+h" })' >"$RUN/cfg/init.lua"
+rx config check "$RUN/cfg/init.lua" | tee "$RUN/check2.out" | sed 's/^/   /'
+grep -q '^error' "$RUN/check2.out" && fail "rex config check (plugins layout) reported errors"
+grep -q '^actions: 5' "$RUN/check2.out" && grep -q '^bindings: 1' "$RUN/check2.out" || fail "plugins layout: expected 5 actions and 1 binding"
+
 cat >"$RUN/rc.bash" <<RC
 export REX_LEDGER_DIR=$DATA
 export REX_LEDGER_AGENT_VARS="CLAUDECODE"

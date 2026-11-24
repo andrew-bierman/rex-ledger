@@ -277,9 +277,9 @@ function M.define(cfg)
     end,
   })
 
-  if cfg.bind then
+  if cfg.key then
     -- docs: customize/keyboard-shortcuts "Binding a Key"
-    rex.bind(cfg.bind, "ledger_search")
+    rex.bind(cfg.key, "ledger_search")
   end
 end
 
