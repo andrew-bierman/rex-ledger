@@ -1,0 +1,7 @@
+# editor / OS
+*.swp
+.DS_Store
+
+# local scratch; tests write under ~/.cache/rex-ledger, never here
+.cache/
+tmp/
