@@ -95,6 +95,12 @@ send 'true # as agent'
 send 'export REX_LEDGER_ACTOR=human'
 send 'true # forced human'
 
+# The recorder snippets each command shortly after its prompt returns; wait
+# until every recorded command has one (up to 20 s).
+snips() { cat "$DATA"/snippets/*.jsonl 2>/dev/null | wc -l; }
+for _ in $(seq 1 100); do [ "$(snips)" -ge "$(count)" ] && break; sleep 0.2; done
+[ "$(snips)" -ge "$(count)" ] || fail "recorder wrote $(snips) snippets for $(count) commands"
+
 echo "== phase: hook"
 rx do -s "$SID" -b "$BID" tests/verify.lua dir="$DATA" phase=hook session="$SID" block="$BID" || fail "hook phase"
 

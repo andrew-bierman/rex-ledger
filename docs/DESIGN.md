@@ -127,6 +127,7 @@ newest wins.
 - `rex.ui.pick` can be replaced by a stub inside a `rex do` script, which is how the search flow is tested without prompting a client.
 - Prompts go to **every** connected Rex app (DOCS, custom-ui "Which Apps Are Asked"), so the real picker was not run against the live server.
 - Handlers in an `--all` script can call `com.superlogical.terminal.format` / `blob_read` on any session by passing `session_id` and `block_id` explicitly; no `session.attach` was needed (OBSERVED).
+- In a `rex do` script, after `rex.invoke` of an action that **raised an error**, later increments of a plain `local` number captured by a closure were lost (the enclosing local and the closure's upvalue diverged), while table fields and globals were fine. Reproduced with a ten-line script; cause unknown, possibly the same thing as the "top-level code runs twice" quirk. `tests/verify.lua` keeps its failure count in a table because of it; the plugin's own closures only share tables.
 - `rex.block.call` ignores a `block_id` in its 4th argument and targets the script's own block (spike). All block calls here use `rex.call(method, {session_id, block_id, args})`.
 
 ## Decisions
