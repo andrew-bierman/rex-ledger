@@ -35,15 +35,19 @@ end
 local function read_file(path, day)
   local f = io.open(path, "r")
   if not f then return {} end
+  -- Read the whole file and split it ourselves. In this Rex build (preview.22)
+  -- f:lines() cuts a line longer than 4096 bytes into pieces, and snippet
+  -- records are longer than that.
+  local data = f:read("*a") or ""
+  f:close()
   local out = {}
-  for line in f:lines() do
+  for line in data:gmatch("[^\n]+") do
     local rec = decode(line)
     if rec then
       rec._day = day
       out[#out + 1] = rec
     end
   end
-  f:close()
   return out
 end
 

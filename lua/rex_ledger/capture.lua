@@ -9,6 +9,7 @@
 local M = {}
 
 local TERMINAL = "com.superlogical.terminal"
+local BLOB_MAX = 983040 -- largest max_bytes blob_read accepts (960 KiB)
 
 -- Start of the last line that contains `needle` (plain match), or nil.
 local function last_line_with(text, needle)
@@ -40,15 +41,25 @@ function M.tail(session_id, block_id, max_bytes, cmd)
   local total = first.total or #text
   local truncated = false
   if first.id and total > #text then
-    -- Only the head fit in the first chunk. Read the tail by offset.
-    -- `rex api describe com.superlogical.terminal.blob_read`
-    local blob, berr = rex.call(TERMINAL .. ".blob_read", {
-      session_id = session_id,
-      block_id = block_id,
-      args = { id = first.id, offset = math.max(0, total - max_bytes), max_bytes = max_bytes },
-    })
-    if blob == nil then return nil, berr end
-    text = blob.data or ""
+    -- Only the head fit in the first chunk. Read the tail by byte offset.
+    -- `rex api describe com.superlogical.terminal.blob_read`: offset counts raw
+    -- bytes, but max_bytes counts the JSON-encoded reply (a newline costs two),
+    -- so ask for the largest reply and keep reading until eof.
+    local offset = math.max(0, total - max_bytes)
+    local parts = {}
+    for _ = 1, 4 do
+      local blob, berr = rex.call(TERMINAL .. ".blob_read", {
+        session_id = session_id,
+        block_id = block_id,
+        args = { id = first.id, offset = offset, max_bytes = BLOB_MAX },
+      })
+      if blob == nil then return nil, berr end
+      local data = blob.data or ""
+      parts[#parts + 1] = data
+      offset = offset + #data
+      if blob.eof or #data == 0 then break end
+    end
+    text = table.concat(parts)
     truncated = true
     -- The cut can land inside a UTF-8 character or a line.
     text = text:gsub("^[\128-\191]+", ""):gsub("^[^\n]*\n", "", 1)
