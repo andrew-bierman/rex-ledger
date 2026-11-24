@@ -19,6 +19,11 @@ local function split(v, sep)
   return out
 end
 
+-- Options the recorder (a separate process) needs. setup{} cannot reach it, so
+-- these are only honoured there through the env vars named above.
+M.RECORDER_OPTIONS = { "redact", "redact_patterns", "snippets", "ignore_cmds", "ignore_dirs",
+  "retention_days", "snippet_retention_days", "max_snippets_per_day", "snippet_bytes", "dir" }
+
 -- Options whose default is nil, so they cannot be told apart from a typo by
 -- looking at defaults().
 local OPTIONAL = { key = true }
@@ -45,7 +50,8 @@ function M.defaults()
     redact = env("REX_LEDGER_REDACT") ~= "0",
     -- Extra Lua patterns whose matches are replaced in snippets. A first
     -- capture, when present, is kept.
-    redact_patterns = {},
+    -- Env: REX_LEDGER_REDACT_PATTERNS (one Lua pattern per line).
+    redact_patterns = split(env("REX_LEDGER_REDACT_PATTERNS"), "\n"),
     -- false stops the recorder from storing output snippets at all.
     -- Env: REX_LEDGER_SNIPPETS=0.
     snippets = env("REX_LEDGER_SNIPPETS") ~= "0",
@@ -56,10 +62,12 @@ function M.defaults()
     ignore_dirs = split(env("REX_LEDGER_IGNORE_DIRS"), ":"),
     -- Retention, applied by the ledger_prune action and when the recorder
     -- starts. Day files older than this are deleted. 0 keeps everything.
-    retention_days = 365,
-    snippet_retention_days = 30,
+    -- Env: REX_LEDGER_RETENTION_DAYS, REX_LEDGER_SNIPPET_RETENTION_DAYS.
+    retention_days = tonumber(env("REX_LEDGER_RETENTION_DAYS")) or 365,
+    snippet_retention_days = tonumber(env("REX_LEDGER_SNIPPET_RETENTION_DAYS")) or 30,
     -- Most snippets the recorder writes per day.
-    max_snippets_per_day = 5000,
+    -- Env: REX_LEDGER_MAX_SNIPPETS_PER_DAY.
+    max_snippets_per_day = tonumber(env("REX_LEDGER_MAX_SNIPPETS_PER_DAY")) or 5000,
     -- Optional key for the search action (same option name as rex-fzf-url), e.g. "ctrl+alt+h". nil binds nothing.
     key = nil,
   }

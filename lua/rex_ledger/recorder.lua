@@ -69,6 +69,11 @@ function M.run(cfg)
     rex.log("info", "rex-ledger: snippets are switched off (snippets=false); recorder not started") -- docs: reference/lua rex.log
     return
   end
+  -- The recorder never sees setup{}; show what it is actually running with.
+  rex.log("info", string.format(
+    "rex-ledger recorder: dir=%s redact=%s redact_patterns=%d ignore_cmds=%d ignore_dirs=%d snippet_bytes=%d max_snippets_per_day=%d (setup{} options do not reach this process; use REX_LEDGER_* env vars)",
+    cfg.dir, tostring(cfg.redact), #(cfg.redact_patterns or {}), #(cfg.ignore_cmds or {}), #(cfg.ignore_dirs or {}),
+    cfg.snippet_bytes, cfg.max_snippets_per_day))
   local ok, err = store.private_tree(cfg)
   if not ok then error("rex-ledger: cannot create " .. cfg.dir .. ": " .. tostring(err), 0) end
   local pruned = store.prune(cfg)

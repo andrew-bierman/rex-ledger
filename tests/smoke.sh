@@ -101,6 +101,9 @@ send 'true # as agent'
 send 'export REX_LEDGER_ACTOR=human'
 send 'true # forced human'
 send 'echo GITHUB_TOKEN=ghp_abcdefghijklmnopqrstuvwxyz0123'
+send 'echo mysql -pZZSECRET1 db'
+send 'echo tool --password ZZSECRET2 x'
+send 'echo curl -u u:ZZSECRET3 http://h'
 send 'echo forget-me'
 
 # The recorder snippets each command shortly after its prompt returns; wait
@@ -108,6 +111,10 @@ send 'echo forget-me'
 snips() { cat "$DATA"/snippets/*.jsonl 2>/dev/null | wc -l; }
 for _ in $(seq 1 100); do [ "$(snips)" -ge "$(count)" ] && break; sleep 0.2; done
 [ "$(snips)" -ge "$(count)" ] || fail "recorder wrote $(snips) snippets for $(count) commands"
+
+for n in 1 2 3; do
+  cat "$DATA"/snippets/*.jsonl | grep -q "ZZSECRET$n" && fail "secret ZZSECRET$n is in clear in snippets"
+done
 
 echo "== recorder restart: commands sent after a restart still get snippets"
 kill "$REC_PID" 2>/dev/null; wait "$REC_PID" 2>/dev/null
