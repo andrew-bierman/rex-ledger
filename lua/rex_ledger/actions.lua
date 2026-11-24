@@ -81,13 +81,76 @@ function M.items(records)
   return items
 end
 
--- rerun types the recorded command into a pane, and presses Enter unless the
--- command spans several lines or was cut when recorded (see "trunc").
+local SHELLS = { bash = true, zsh = true, fish = true, sh = true, dash = true, ksh = true, nu = true }
+
+-- at_prompt reports whether the pane's foreground process is its shell, using
+-- com.superlogical.terminal.process (`rex api describe`): foreground is the
+-- process in front, child is the one Rex started (usually the shell). Returns
+-- true, pane_cwd; or false and a reason. Fails closed: when the pane cannot be
+-- inspected, nothing is typed.
+function M.at_prompt(ctx, block_id)
+  -- docs: reference/lua rex.call; method from `rex api list`
+  local res, err = rex.call(TERMINAL .. ".process", { session_id = ctx.session_id, block_id = block_id })
+  if res == nil then return false, "cannot inspect the pane: " .. tostring(err) end
+  local fg, child = res.foreground, res.child
+  if not fg then return false, "the pane has no foreground process" end
+  local is_shell = (child and fg.pid == child.pid) or SHELLS[fg.name or ""]
+  if not is_shell then
+    return false, "the pane is running " .. tostring(fg.name) .. ", not waiting at a shell prompt"
+  end
+  return true, fg.cwd
+end
+
+-- confirm_run asks, with the full command and directory on screen, whether to
+-- press Enter. Returns true only for an explicit yes. Prompts work only inside
+-- an action's run function (docs: customize/custom-ui).
+function M.confirm_run(rec, pane_cwd)
+  local differs = pane_cwd and rec.cwd and pane_cwd ~= rec.cwd
+  local choice, why = rex.ui.pick({
+    title = "Run this command now?",
+    items = {
+      {
+        id = "run",
+        title = shorten(rec.cmd:gsub("\n", " ⏎ "), 500),
+        subtitle = "recorded in " .. home_relative(rec.cwd or "?") .. " (after it ran); will run in "
+          .. home_relative(pane_cwd or "the pane's current directory") .. (differs and "  <-- different" or ""),
+        detail = "Enter is pressed for you",
+        icon = "terminal",
+      },
+      { id = "cancel", title = "Cancel", subtitle = "Do nothing", icon = "link" },
+    },
+  })
+  if choice == nil then
+    if why == "cancelled" then return false end
+    return false, "could not ask: " .. tostring(why)
+  end
+  return choice == "run"
+end
+
+-- rerun types the recorded command into a pane. By default it only types it:
+-- the text waits on the prompt line for you to read and press Enter. With
+-- opts.enter it also presses Enter, but only after an explicit yes: either
+-- opts.confirm == true (a caller that already asked) or an on-screen confirm.
+-- It never presses Enter for multi-line commands or ones cut when recorded,
+-- and it refuses to type at all unless the pane is at a shell prompt
+-- (opts.force overrides that check).
 function M.rerun(ctx, rec, opts)
   opts = opts or {}
   local block_id = opts.block or ctx.block_id
   if not block_id then return nil, "no target pane: run this from a pane or pass block=<block id>" end
-  local enter = opts.enter ~= false and not rec.cmd:find("\n") and not rec.trunc
+  local at, pane_cwd = M.at_prompt(ctx, block_id)
+  if not at and not opts.force then
+    return nil, pane_cwd .. " (pass force=true to type anyway)"
+  end
+  if not at then pane_cwd = nil end
+  local enter = opts.enter == true and not rec.cmd:find("\n") and not rec.trunc
+  if enter and opts.confirm ~= true then
+    local yes, cerr = M.confirm_run(rec, pane_cwd)
+    if cerr then return nil, cerr end
+    if not yes then
+      return { id = rec.id, block_id = block_id, entered = false, cancelled = true }
+    end
+  end
   -- Explicit session_id and block_id on every block call; see capture.lua.
   -- docs: reference/lua rex.call; method com.superlogical.terminal.write
   -- (`rex api describe`). A run needs "\r"; "\n" is not Enter for a terminal.
@@ -97,7 +160,14 @@ function M.rerun(ctx, rec, opts)
     args = { data = rec.cmd .. (enter and "\r" or "") },
   })
   if res == nil then return nil, err end
-  return { id = rec.id, block_id = block_id, entered = enter, bytes_written = res.bytes_written }
+  return {
+    id = rec.id,
+    block_id = block_id,
+    entered = enter,
+    bytes_written = res.bytes_written,
+    recorded_cwd = rec.cwd,
+    pane_cwd = pane_cwd,
+  }
 end
 
 -- jump focuses the pane the command ran in.
@@ -132,16 +202,27 @@ function M.output(cfg, ctx, rec, opts)
     mode = snip.mode,
     anchored = snip.anchored,
     truncated = snip.truncated,
+    late = snip.late,
+    redacted = snip.redacted,
     text = snip.text,
   }
+  -- A snippet is the pane tail at the next prompt. Say so when it may not be
+  -- this command's own output.
+  if snip.late then
+    result.warning = "other commands finished before this snippet was taken: it may hold their output"
+  elseif not snip.anchored then
+    result.warning = "the command line was not found in the captured text: this is just the last output of the pane"
+  end
   if opts and opts.view then
-    local ok, merr = store.mkdir(cfg.view_dir)
+    local ok, merr = store.mkdir(cfg.view_dir, true)
     if not ok then return nil, merr end
+    store.clean_view(cfg)
     local file = cfg.view_dir .. "/" .. rec.id:gsub("[^%w%.%-_]", "_") .. ".txt"
     local f, ferr = io.open(file, "w")
     if not f then return nil, ferr end
-    f:write("$ " .. rec.cmd .. "\n" .. snip.text .. "\n")
+    f:write("$ " .. rec.cmd .. "\n" .. (result.warning and ("# " .. result.warning .. "\n") or "") .. snip.text .. "\n")
     f:close()
+    rex.exec({ "chmod", "600", file })
     local command = {}
     for _, part in ipairs(cfg.pager) do command[#command + 1] = part end
     command[#command + 1] = file
@@ -162,7 +243,8 @@ function M.output(cfg, ctx, rec, opts)
 end
 
 local CHOICES = {
-  { id = "rerun", title = "Re-run in this pane", subtitle = "Types the command and presses Enter", icon = "terminal" },
+  { id = "paste", title = "Put on this pane's prompt", subtitle = "Types the command without running it", icon = "terminal" },
+  { id = "run", title = "Run in this pane...", subtitle = "Asks again, showing the full command, before pressing Enter", icon = "terminal" },
   { id = "jump", title = "Jump to the original pane", subtitle = "Focuses the block it ran in", icon = "link" },
   { id = "output", title = "Show recorded output", subtitle = "Opens the snippet in a pager window", icon = "document" },
 }
@@ -186,12 +268,15 @@ function M.define(cfg)
     keywords = "history commands shell recorded ledger",
     args = FILTER_ARGS,
     run = function(ctx, args)
-      local records = store.search(cfg, filter_from(ctx, args))
-      if #records == 0 then return { message = "no matching ledger entries" } end
+      local records, skipped = store.search(cfg, filter_from(ctx, args))
+      if skipped > 0 then
+        rex.log("warn", "rex-ledger: skipped " .. skipped .. " unreadable ledger lines") -- docs: reference/lua rex.log
+      end
+      if #records == 0 then return { message = "no matching ledger entries", skipped = skipped } end
       -- docs: customize/custom-ui "Asking for a Choice". Prompts work only
       -- inside an action's run function, which is where this is.
       local id, why = rex.ui.pick({
-        title = "Ledger",
+        title = skipped > 0 and ("Ledger (" .. skipped .. " unreadable lines skipped)") or "Ledger",
         placeholder = "Filter commands",
         items = M.items(records),
       })
@@ -210,8 +295,10 @@ function M.define(cfg)
         if r.id == id then rec = r end
       end
       local res, err
-      if choice == "rerun" then
+      if choice == "paste" then
         res, err = M.rerun(ctx, rec, {})
+      elseif choice == "run" then
+        res, err = M.rerun(ctx, rec, { enter = true }) -- asks for confirmation itself
       elseif choice == "jump" then
         res, err = M.jump(ctx, rec)
       else
@@ -232,11 +319,15 @@ function M.define(cfg)
     args = FILTER_ARGS,
     run = function(ctx, args)
       local out = {}
-      for _, r in ipairs(store.search(cfg, filter_from(ctx, args))) do
+      local records, skipped = store.search(cfg, filter_from(ctx, args))
+      for _, r in ipairs(records) do
         r._day = nil
         out[#out + 1] = r
       end
-      return { count = #out, entries = out }
+      if skipped > 0 then
+        rex.log("warn", "rex-ledger: skipped " .. skipped .. " unreadable ledger lines") -- docs: reference/lua rex.log
+      end
+      return { count = #out, entries = out, skipped = skipped }
     end,
   })
 
@@ -245,12 +336,67 @@ function M.define(cfg)
     name = "ledger_rerun",
     title = "Ledger: Re-run Command by Id",
     category = "Ledger",
-    description = "Type a recorded command into a pane and press Enter.",
-    args = { id = "string", enter = "boolean?", block = "string?" },
+    description = "Type a recorded command onto a pane's prompt without running it. enter=true also presses Enter, after an on-screen confirmation (or confirm=true from a caller that already asked).",
+    args = { id = "string", enter = "boolean?", confirm = "boolean?", block = "string?", force = "boolean?" },
     run = function(ctx, args)
-      local res, err = M.rerun(ctx, must(args.id), { enter = args.enter, block = args.block })
+      local res, err = M.rerun(ctx, must(args.id), {
+        enter = args.enter,
+        confirm = args.confirm,
+        block = args.block,
+        force = args.force,
+      })
       if res == nil then fail(err) end
       return res
+    end,
+  })
+
+  -- docs: customize/actions "Defining an Action"
+  rex.action({
+    name = "ledger_forget",
+    title = "Ledger: Forget Commands",
+    category = "Ledger",
+    description = "Delete recorded commands (and their snippets) by id, query, age or all. Shows what would go and asks first; confirm=true skips the question.",
+    args = { id = "string?", query = "string?", before_days = "integer?", all = "boolean?", confirm = "boolean?" },
+    run = function(ctx, args)
+      if not (args.id or args.query or args.before_days or args.all) then
+        fail("say what to forget: id=, query=, before_days= or all=true")
+      end
+      local cutoff = args.before_days and (os.time() - args.before_days * 86400) * 1000
+      local q = args.query and args.query:lower()
+      local function match(r)
+        if args.id and r.id ~= args.id then return false end
+        if cutoff and (r.ts or 0) >= cutoff then return false end
+        if q and not ((r.cmd or ""):lower():find(q, 1, true) or (r.cwd or ""):lower():find(q, 1, true)) then return false end
+        return true
+      end
+      local dry = store.forget(cfg, match, { all = args.all, dry = true })
+      if dry.commands == 0 and dry.snippets == 0 then return { message = "nothing matches", forgotten = dry } end
+      if args.confirm ~= true then
+        local choice, why = rex.ui.pick({
+          title = string.format("Delete %d commands and %d snippets?", dry.commands, dry.snippets),
+          items = {
+            { id = "yes", title = "Delete them", subtitle = "Rewrites the ledger files; cannot be undone", icon = "terminal" },
+            { id = "no", title = "Cancel", icon = "link" },
+          },
+        })
+        if choice == nil and why ~= "cancelled" then
+          return { message = "not deleted: could not ask (" .. tostring(why) .. "); pass confirm=true", would_forget = dry }
+        end
+        if choice ~= "yes" then return { message = "cancelled", would_forget = dry } end
+      end
+      return { forgotten = store.forget(cfg, match, { all = args.all }) }
+    end,
+  })
+
+  -- docs: customize/actions "Defining an Action"
+  rex.action({
+    name = "ledger_prune",
+    title = "Ledger: Prune Old Data",
+    category = "Ledger",
+    description = "Delete day files older than retention_days (commands) and snippet_retention_days (snippets), and old output view files.",
+    args = {},
+    run = function()
+      return { pruned = store.prune(cfg) }
     end,
   })
 
