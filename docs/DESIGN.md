@@ -1,0 +1,176 @@
+# rex-ledger design
+
+An activity ledger for Rex: every command (and agent action that goes through a
+shell) with its directory, exit code, duration, host, Rex session and block,
+human/agent marker and an output snippet, stored as JSONL, searchable from the
+command palette, with actions to re-run, jump to the pane and get the output.
+
+Status labels used below: **OBSERVED** (run against Rex 0.1.0-preview.22,
+API revision 19, Linux, bash 5.3), **DOCS** (from the Rex docs only),
+**UNTESTED** (written, never run).
+
+## Gap
+
+No ledger, command blocks, composer or replay exists in the Rex ecosystem.
+`terminal.child_exited` fires when the whole shell exits, never per command, so
+a client cannot tell "the command exited 1" from "the process exited".
+
+## Architecture
+
+```
+  interactive shell in a Rex pane                    Rex server
+  ┌───────────────────────────────┐        events   ┌──────────────────┐
+  │ hooks/ledger.sh               │  OSC 7 (prompt) │ terminal.        │
+  │  preexec: start time, cmd     ├────────────────►│  pwd_changed     │
+  │  precmd:  exit, dur, cwd, ids │                 └────────┬─────────┘
+  └──────────────┬────────────────┘                          │ rex do recorder.lua --all
+                 │ one O_APPEND write per command            ▼
+                 ▼                                   ┌──────────────────┐
+   <dir>/commands/YYYY-MM-DD.jsonl  ◄── poll ────────┤ recorder.lua     │
+                                                     │  format+blob_read│
+   <dir>/snippets/YYYY-MM-DD.jsonl  ◄── append ──────┤  tail snippet    │
+                 ▲                                   └──────────────────┘
+                 │ read
+   ledger_search / list / rerun / jump / output  (rex.action, run by the server)
+```
+
+Three independent parts, each useful without the next:
+
+1. **Hook** (`hooks/ledger.sh`): the system of record. Needs no Rex process.
+2. **Recorder** (`recorder.lua`, optional): adds output snippets.
+3. **Actions** (`lua/rex_ledger/actions.lua`, via `setup{}`): read the files.
+
+## Data format (version 1)
+
+Directory: `$REX_LEDGER_DIR`, default `${XDG_DATA_HOME:-~/.local/share}/rex-ledger/`.
+One file per local day per kind, JSON Lines, UTF-8, append-only:
+
+```
+commands/2026-11-24.jsonl     written by the hook
+snippets/2026-11-24.jsonl     written by the recorder
+```
+
+Snippets live in their own file because they are large: search reads every
+`commands` file in the window and must stay fast.
+
+### `command` record (hook)
+
+```json
+{"v":1,"kind":"command","id":"nzxt.3899326.1795499300562","ts":1795499300562,
+ "dur_ms":1003,"exit":0,"cmd":"sleep 1; cd /var/tmp","trunc":false,
+ "cwd":"/var/tmp","host":"nzxt","user":"andrew","shell":"bash","pid":3899326,
+ "tty":"/dev/pts/40","session":"session:01a2...","block":"block:01a2...",
+ "actor":"human","actor_src":"default"}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `v` | Format version. Readers ignore records with fields they do not know. |
+| `kind` | `command` here; `snippet` below. Unknown kinds are skipped. |
+| `id` | `host.shellpid.start_ms`. Unique per shell and start time; the key other records point at. |
+| `ts` | Start of the command, epoch milliseconds. |
+| `dur_ms` | Wall-clock time between preexec and the next prompt. |
+| `exit` | `$?` of the command line (last pipeline element). |
+| `cmd` | The command line as typed (whole line, may hold `;` and newlines). Cut at 2000 bytes, then `trunc` is true. |
+| `cwd` | Directory **after** the command ran (`cd` shows the new one). |
+| `host`, `user`, `shell`, `pid`, `tty` | Where it ran. `pid` is the shell's. |
+| `session`, `block` | `REX_SESSION` / `REX_BLOCK` from Rex's pane environment, or `null` outside Rex. |
+| `actor` | `human` or `agent`. |
+| `actor_src` | `default` (assumed human), `env:NAME` (from an env var), `env:REX_LEDGER_ACTOR` (explicit). |
+
+A line is always under 4 KiB and written with a single `printf` to a file
+opened `O_APPEND`, so concurrent shells do not interleave.
+
+### `snippet` record (recorder)
+
+```json
+{"v":1,"kind":"snippet","cmd_id":"nzxt.3899326.1795499300562","ts":1795499300000,
+ "session":"session:...","block":"block:...","mode":"tail","anchored":true,
+ "truncated":false,"total":303,"bytes":69,"text":"/var/tmp $ seq 1 5\n1\n2\n3\n4\n5\n/var/tmp $"}
+```
+
+`cmd_id` links to the command (same day-file name). `mode` is always `tail`:
+the last `snippet_bytes` (default 4000) of the pane's scrollback when the prompt
+came back. `anchored` means the text was cut to start at the command's own
+prompt line; when the command line has scrolled out of the window it is false
+and the text is just the last bytes. The text normally ends with the new prompt
+line. `total` is the size of the whole scrollback at that moment, `truncated`
+whether older text was dropped. If several snippets exist for one command the
+newest wins.
+
+### Why this shape supports later views
+
+| View | Built from |
+| --- | --- |
+| Command blocks (a card per command with exit, duration, output) | `command` + `snippet` joined on `cmd_id`, grouped by `block`, ordered by `ts`. Needs command-scoped snippets to be good; see roadmap. |
+| Composer fed by history | `ledger_list` / `store.search` filtered by `cwd`, `session`, `exit`. Entries are already plain command strings. |
+| Session replay | A third kind, `event` lines (`pwd_changed`, `process_changed`, `ports_changed`, with `ts`, `session`, `block`) in `events/YYYY-MM-DD.jsonl`, merged with `command` records by `ts`. Not built; the format has room for it. |
+| Ports / listeners | Same `event` file; `terminal.ports_changed` carries the payload (DOCS + OBSERVED, below). |
+
+## What the spike found
+
+| # | Question | Answer |
+| --- | --- | --- |
+| 1 | Do shell hook + events give per-command exit and duration? | Hook: **yes** (OBSERVED, `false` -> 1, `sleep 2` -> ~2000 ms). Events: **no**. No terminal event carries an exit code; `child_exited` fires only when the whole shell exits (`exit 7` -> `exit_code 7`, then `block_closed`). `pwd_changed` = `{pwd:"file://host/path", owner{pid,name}}` and fires at every prompt, but only because the hook prints OSC 7: Rex adds no shell integration to a plain bash. `process_changed` = `{generation, foreground{pid,user,name,path,invoked_path,argv0,cwd}, ancestors[]}`, sampled, so it misses short commands. `title_changed`/`program_status_changed` fire only on OSC 0 / OSC 7501. |
+| 2 | Human vs agent from `process_changed` ancestors? | **No.** Ancestors are names and argv0 up to the pane shell, and a `rex send`/API write is an ordinary PTY write that looks like typing. Only an in-shell heuristic works: env markers. |
+| 3 | Output snippet from `capture`/`format`? | Whole scrollback only (~64 MiB, DOCS). `format {max_bytes}` returns a head chunk plus `{id,total}`; `blob_read {id,offset,max_bytes}` reads the tail by raw byte offset (<= 960 KiB per call, blobs live ~5 min). A **tail** snippet works (OBSERVED here). Command-scoped capture is **not available**. |
+| 4 | Does a long-running `rex do recorder.lua --all` survive and keep receiving events? | A 5 min run did, including across `rex config reload` (spike). Not tested: server restart, runs over 5 min, client reconnect. I ran the recorder for several minutes at a time and across many sessions without a drop, which is not a longevity test. |
+| 5 | Hook-to-Lua channel? | **Direct JSONL append from the shell.** Durable with no recorder, carries `REX_BLOCK`/`REX_SESSION`, cwd, exit, duration. OSC 7501 rejected below. |
+| 6 | Ports method / event? | No server-level method. `com.superlogical.terminal.ports` (block method) and the `terminal.ports_changed` event exist (OBSERVED: starting an HTTP server fired it, killing it fired an empty list; daemons detached from the terminal are missed). Not used in v1. |
+| 7 | Atuin? | **Extend**, not adopt or reject. See below. |
+
+### New findings while building (OBSERVED)
+
+- `file:lines()` in this Rex build (preview.22) cuts a line longer than 4096 bytes into pieces. Snippet records exceed that, so the store reads whole files and splits on newlines itself (`store.lua`).
+- `blob_read`'s `offset` counts raw bytes but `max_bytes` counts the JSON-encoded reply (a newline costs two). The first version asked for `max_bytes = N` and lost the end of the output; the recorder now asks for the maximum and reads to `eof`.
+- A script's or config file's `debug.getinfo(1,"S").source` is the plain path, without the leading `@`; `package.path` already contains the config file's directory (`?.lua`, `?/init.lua`). That is why `require("plugins.rex-ledger")` works from `~/.config/rex/plugins/`.
+- `rex.ui.pick` can be replaced by a stub inside a `rex do` script, which is how the search flow is tested without prompting a client.
+- Prompts go to **every** connected Rex app (DOCS, custom-ui "Which Apps Are Asked"), so the real picker was not run against the live server.
+- Handlers in an `--all` script can call `com.superlogical.terminal.format` / `blob_read` on any session by passing `session_id` and `block_id` explicitly; no `session.attach` was needed (OBSERVED).
+- `rex.block.call` ignores a `block_id` in its 4th argument and targets the script's own block (spike). All block calls here use `rex.call(method, {session_id, block_id, args})`.
+
+## Decisions
+
+1. **JSONL is the system of record, written by the shell.** Durable when Rex or the recorder is down; greppable; one atomic append. The recorder only adds snippets.
+2. **Not OSC 7501** (program status) as the channel: `done`/`error` records show as unseen indicators in the session picker and tab headers and collide with real programs (claude-code), values are limited to `[A-Za-z0-9_.,+/=-]` with a 2 KiB base64 message, and events are lost when nothing is attached (DOCS).
+3. **OSC 7 at each prompt is the "command finished" trigger.** `terminal.pwd_changed` already fires then, and it reports the directory, which Rex shows. Only emitted when `REX_BLOCK` is set; `REX_LEDGER_OSC7=0` disables it.
+4. **Snippets are tails, anchored when possible.** Honest about what the API allows. Marked `mode: "tail"` so a future command-scoped mode is a new value, not a new format.
+5. **Actor is a hint, not a fact.** `REX_LEDGER_ACTOR` wins, then `AI_AGENT` and `CLAUDECODE` (both present in the agent shell this was built in; extend with `REX_LEDGER_AGENT_VARS`), else `human` with `actor_src: default`. A `rex send` into a pane is recorded as `human` unless the pane's shell was told otherwise (`rex_ledger_actor agent`). Agents whose commands run in a non-interactive shell are not seen by the hook at all.
+6. **No `/proc` ancestor walk** for actor detection: untested against real agent shells, and no data says it beats the env markers.
+7. **Actions**: names are lowercase letters and underscores, each declares an `args` schema, only `ctx.session_id` and `ctx.block_id` are read, prompts occur only inside `run`. The palette flow is `ledger_search` -> pick an entry -> pick `rerun`/`jump`/`output`. The same operations exist as id-taking actions (`ledger_rerun`, `ledger_jump`, `ledger_output`, `ledger_list`) so scripts and tests need no prompt.
+8. **Re-run types, and presses Enter only when safe**: not for multi-line commands and not for ones cut at record time (`trunc`).
+9. **Output action** returns the snippet as the action result (JSON on the CLI) and, with `view=true`, writes `~/.cache/rex-ledger/view/<id>.txt` and opens it in a pager window (`less -R` by default) because Rex has no panel, toast or clipboard-write API for Lua.
+10. **Config via `setup{}` plus env vars.** The recorder is another process and cannot see `setup{}`, so data dir and snippet size are env-configurable and the recorder also takes `key=value` args.
+
+## Prior art and libraries
+
+| Candidate | Verdict | Why |
+| --- | --- | --- |
+| **Atuin** 18.25.1 (structured shell history: exit, duration, cwd, host, sync, MCP server) | **Extend** (not adopted as the store, not rejected) | OBSERVED: `atuin history start --author X --author-kind user\|agent --intent T -- CMD` and `atuin history end --exit N --duration NS ID` exist; the SQLite `history` table has id, timestamp (ns), duration (ns), exit, command, cwd, session, hostname (`host:user`), author, intent, shell, author_kind (agent = 2), `UNIQUE(timestamp, cwd, command)`. `sqlite3` reads it from Lua through `rex.exec{"sqlite3","-json",db,sql}`. Gaps: **no Rex block or session ids, no output snippet, no extension column** (the schema is Atuin's own), no JSON mode in `atuin history list`/`search`, no event stream for replay, and it writes to `~/.atuin` despite `XDG_*` being set (`ATUIN_CONFIG_DIR`/`ATUIN_DB_PATH` untested). It does cover what we also store: command, exit, duration, cwd, host and an author marker, with mature hooks. So we keep our JSONL (it must carry block/session/snippet) and treat Atuin as an optional read-only importer through a sqlite3 sidecar and a better `author_kind` source. **Not built**; roadmap. Atuin's own bash hook is bash-preexec, which `hooks/ledger.sh` cooperates with. |
+| **bash-preexec** (rcaloras, MIT; also used by Atuin and ble.sh) | **Cooperate, do not vendor** | `ledger.sh` detects it (`bash_preexec_imported`) and registers in `preexec_functions`/`precmd_functions`; OBSERVED working with the upstream file. Without it, the hook uses a DEBUG trap and `PROMPT_COMMAND` (about 40 lines), which avoids a hard dependency and a vendored copy with its own licence notice. |
+| **zsh hook arrays** (`preexec_functions`, `precmd_functions`, `zsh/datetime`) | Use | Documented zsh builtins. **UNTESTED**: zsh is not installed here. |
+| **SQLite** as the store | Reject for v1 | The shell hook would fork `sqlite3` per command and fight WAL locking across panes; a single `O_APPEND` write has neither problem. SQLite is fine for a derived index later. |
+| **rex.json**, **rex.exec**, **rex.ui**, **rex.layout**, Lua stdlib `io`/`os` | Use | Rex built-ins; no JSON parser, process runner or picker was written. `rex.exec{"mkdir","-p"}` stands in for the missing Lua mkdir. |
+| **fzf, hstr, McFly** (history search UIs) | Reject | They draw their own TUI in a terminal; `rex.ui.pick` is the palette Rex already offers and needs no extra program. |
+| **Rex community plugins**: `devert/rex-fzf-url` (MIT), `vanducng/rexboard` (MIT) | Conventions only | Read their READMEs: plugin root has `init.lua` exposing `setup{}`, installed under `~/.config/rex/plugins/<name>` and loaded with `require("plugins.<name>").setup({ key = ... })`, with a `key` option. rex-ledger follows that layout and option name. No code copied. `rexboard` is a Rust binary; a local snapshot of its Lua (`~/.cache/fleet-research/rexboard-snapshot.lua`, no licence stated there) was read for style only. A `rex-projects` and a `rex-session-manager` plugin were not found on GitHub under those names (the closest are `rtuszik/sex` and `CruelAddict/resh`, session managers built on sesh) and were not read. |
+| **asciinema `.cast`** | Reference for replay | Timestamped event lines are the proven replay shape; the `event` kind in the roadmap follows it. |
+
+## Limits and risks
+
+- **Linux and bash only were exercised.** macOS (BSD `date`, bash 3.2 without `EPOCHREALTIME`) is not supported by the hook; bash >= 5.0 is required.
+- Records are per command *line*, not per pipeline stage; `exit` is `$?`.
+- Snippets are per prompt: a prompt that returns before a long background job's output arrives gets a snippet of what was there.
+- `format` pulls the whole scrollback into a server-side blob each time (OBSERVED fine for ~40 KB; cost on a full 64 MiB scrollback is **unmeasured**).
+- Search reads every day file in the window on each call (30 days by default). Fast for thousands of records; not benchmarked at millions.
+- Top-level script code ran twice in one `rex do` process in the spike (cause unknown); the recorder keeps a `done` set so a second registration is harmless. Not observed again here.
+- One manual run lost a hook record for a command sent right after the recorder started; two full smoke runs and the hook variants did not reproduce it. Not explained.
+- Remote hosts: a hook on an ssh host writes to that host's disk. Merging is not built.
+
+## Roadmap (not built)
+
+1. Command-scoped snippets: record the scrollback `total` at preexec and at precmd and read that byte range (needs a `format` offset that stays stable), or use OSC 133 prompt marks, which Rex documents (`client.prompt.previous/next`) but whose shell integration was not examined here.
+2. `events/` kind for replay (`pwd_changed`, `process_changed`, `ports_changed`) and a replay view on top.
+3. Command-block view and a composer that reads `ledger_list`. Neither has a Lua UI surface today (Rex has no panel API), so they wait for one or for a block plugin protocol.
+4. Atuin importer (read-only, sqlite3 sidecar) and `author_kind` lookup.
+5. A wrapper (`rex-ledger-run`) or an agent-tool hook so commands run by agents in non-interactive shells are recorded too.
+6. Pruning old day files (`days` only limits what search reads).

@@ -29,8 +29,8 @@ function M.defaults()
     pager = { "less", "-R" },
     -- Where the output action writes the file the pager shows.
     view_dir = (env("XDG_CACHE_HOME") or (home .. "/.cache")) .. "/rex-ledger/view",
-    -- Optional key for the search action, e.g. "ctrl+alt+h". nil binds nothing.
-    bind = nil,
+    -- Optional key for the search action (same option name as rex-fzf-url), e.g. "ctrl+alt+h". nil binds nothing.
+    key = nil,
   }
 end
 
@@ -38,7 +38,7 @@ end
 function M.merge(opts)
   local cfg = M.defaults()
   for k, v in pairs(opts or {}) do
-    if cfg[k] == nil and k ~= "bind" then error("rex-ledger: unknown option " .. tostring(k), 0) end
+    if cfg[k] == nil and k ~= "key" then error("rex-ledger: unknown option " .. tostring(k), 0) end
     cfg[k] = v
   end
   return cfg
