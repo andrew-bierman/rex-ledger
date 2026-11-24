@@ -199,6 +199,7 @@ function M.define(cfg)
         if why == "cancelled" then return end
         error("could not ask: " .. tostring(why), 0)
       end
+      -- docs: customize/custom-ui "Asking for a Choice"
       local choice, cwhy = rex.ui.pick({ title = "Do what with this command?", items = CHOICES })
       if choice == nil then
         if cwhy == "cancelled" then return end
@@ -222,6 +223,7 @@ function M.define(cfg)
     end,
   })
 
+  -- docs: customize/actions "Defining an Action" (args: types, trailing ? = optional)
   rex.action({
     name = "ledger_list",
     title = "Ledger: List Commands (JSON)",
@@ -238,6 +240,7 @@ function M.define(cfg)
     end,
   })
 
+  -- docs: customize/actions "Defining an Action"
   rex.action({
     name = "ledger_rerun",
     title = "Ledger: Re-run Command by Id",
@@ -251,6 +254,7 @@ function M.define(cfg)
     end,
   })
 
+  -- docs: customize/actions "Defining an Action"
   rex.action({
     name = "ledger_jump",
     title = "Ledger: Jump to Command's Pane",
@@ -264,6 +268,7 @@ function M.define(cfg)
     end,
   })
 
+  -- docs: customize/actions "Defining an Action"
   rex.action({
     name = "ledger_output",
     title = "Ledger: Get Command Output",

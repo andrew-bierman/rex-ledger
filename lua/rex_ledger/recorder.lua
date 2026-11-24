@@ -52,7 +52,9 @@ function M.run(cfg)
       bytes = #snip.text,
       text = snip.text,
     })
-    if not wrote then rex.log("warn", "rex-ledger: cannot write snippet: " .. tostring(werr)) end
+    if not wrote then
+      rex.log("warn", "rex-ledger: cannot write snippet: " .. tostring(werr)) -- docs: reference/lua rex.log
+    end
   end)
 end
 
