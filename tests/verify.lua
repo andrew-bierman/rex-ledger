@@ -20,12 +20,15 @@ local actions = require("rex_ledger.actions")
 
 local cfg = ledger.setup({ dir = dir, view_dir = dir .. "/view" })
 
-local failures = 0
+-- A table, not a local number: after a rex.invoke of an action that raised, a
+-- plain upvalue counter was observed to lose later increments (see
+-- docs/DESIGN.md, "New findings"). Table fields are unaffected.
+local state = { failures = 0 }
 local function check(name, cond, detail)
   if cond then
     print("ok    " .. name)
   else
-    failures = failures + 1
+    state.failures = state.failures + 1
     print("FAIL  " .. name .. (detail and (": " .. tostring(detail)) or ""))
   end
 end
@@ -128,5 +131,5 @@ else
   error("unknown phase " .. phase, 0)
 end
 
-print(failures == 0 and "ALL PASSED" or (failures .. " FAILED"))
-if failures > 0 then rex.stop(1) end
+print(state.failures == 0 and "ALL PASSED" or (state.failures .. " FAILED"))
+if state.failures > 0 then rex.stop(1) end
