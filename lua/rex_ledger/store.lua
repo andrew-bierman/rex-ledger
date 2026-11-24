@@ -194,14 +194,52 @@ function M.clean_view(cfg)
   return n
 end
 
+-- rewrite_without drops the lines of a day file for which drop(rec) is true
+-- and returns how many it dropped. Lines that do not parse are always kept.
+-- The file is rewritten next to the original and renamed over it; with dry
+-- nothing is written.
+local function rewrite_without(path, drop, dry)
+  local f = io.open(path, "r")
+  local data = f and f:read("*a") or ""
+  if f then f:close() end
+  local keep, dropped = {}, 0
+  for line in data:gmatch("[^\n]+") do
+    local rec = decode(line)
+    if rec and drop(rec) then
+      dropped = dropped + 1
+    else
+      keep[#keep + 1] = line
+    end
+  end
+  if dropped > 0 and not dry then
+    local tmp = path .. ".tmp"
+    local out = assert(io.open(tmp, "w"))
+    if #keep > 0 then out:write(table.concat(keep, "\n") .. "\n") end
+    out:close()
+    rex.exec({ "chmod", "600", tmp })
+    os.rename(tmp, path)
+  end
+  return dropped
+end
+
 -- forget removes ledger entries and their snippets. `match(rec)` picks command
 -- records; opts.all removes every day file. With opts.dry only counts.
--- Files are rewritten next to the original and renamed over it, so a shell
--- appending in that instant can lose one line (documented in the README).
+-- A shell appending while a file is rewritten can lose one line (documented
+-- in the README).
 function M.forget(cfg, match, opts)
   opts = opts or {}
   local res = { commands = 0, snippets = 0, files = 0 }
   local ids = {}
+  local function drop_command(rec)
+    if rec.kind == "command" and match(rec) then
+      ids[rec.id] = true
+      return true
+    end
+    return false
+  end
+  local function drop_snippet(rec)
+    return rec.kind == "snippet" and ids[rec.cmd_id] == true
+  end
   for _, day in ipairs(M.list_days(cfg, "commands")) do
     local path = M.path(cfg, "commands", day)
     if opts.all then
@@ -209,30 +247,10 @@ function M.forget(cfg, match, opts)
       res.files = res.files + 1
       if not opts.dry then os.remove(path) end
     else
-      local f = io.open(path, "r")
-      local data = f and f:read("*a") or ""
-      if f then f:close() end
-      local keep, dropped = {}, 0
-      for line in data:gmatch("[^\n]+") do
-        local rec = decode(line)
-        if rec and rec.kind == "command" and match(rec) then
-          dropped = dropped + 1
-          ids[rec.id] = true
-        else
-          keep[#keep + 1] = line
-        end
-      end
+      local dropped = rewrite_without(path, drop_command, opts.dry)
       if dropped > 0 then
         res.commands = res.commands + dropped
         res.files = res.files + 1
-        if not opts.dry then
-          local tmp = path .. ".tmp"
-          local out = assert(io.open(tmp, "w"))
-          if #keep > 0 then out:write(table.concat(keep, "\n") .. "\n") end
-          out:close()
-          rex.exec({ "chmod", "600", tmp })
-          os.rename(tmp, path)
-        end
       end
     end
   end
@@ -243,29 +261,7 @@ function M.forget(cfg, match, opts)
       res.files = res.files + 1
       if not opts.dry then os.remove(path) end
     else
-      local f = io.open(path, "r")
-      local data = f and f:read("*a") or ""
-      if f then f:close() end
-      local keep, dropped = {}, 0
-      for line in data:gmatch("[^\n]+") do
-        local rec = decode(line)
-        if rec and rec.kind == "snippet" and ids[rec.cmd_id] then
-          dropped = dropped + 1
-        else
-          keep[#keep + 1] = line
-        end
-      end
-      if dropped > 0 then
-        res.snippets = res.snippets + dropped
-        if not opts.dry then
-          local tmp = path .. ".tmp"
-          local out = assert(io.open(tmp, "w"))
-          if #keep > 0 then out:write(table.concat(keep, "\n") .. "\n") end
-          out:close()
-          rex.exec({ "chmod", "600", tmp })
-          os.rename(tmp, path)
-        end
-      end
+      res.snippets = res.snippets + rewrite_without(path, drop_snippet, opts.dry)
     end
   end
   return res
