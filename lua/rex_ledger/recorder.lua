@@ -2,42 +2,106 @@
 -- recorded. Run it with `rex do recorder.lua --all` (see README). It is an
 -- enricher: the hook alone already gives you a ledger without output.
 --
+-- Snippets are redacted (redact.lua), can be switched off (`snippets = false`
+-- or REX_LEDGER_SNIPPETS=0), skip ignored commands and directories, are capped
+-- per day, and old ones are pruned when the recorder starts.
+--
 -- Docs: https://www.superlogical.com/rex/docs/automate/lua-events (rex.on)
 --       https://www.superlogical.com/rex/docs/reference/events (terminal events)
 local store = require("rex_ledger.store")
 local capture = require("rex_ledger.capture")
+local redact = require("rex_ledger.redact")
 
 local M = {}
+
+local MAX_DONE = 5000 -- remembered command ids (a ring: oldest forgotten first)
+local MAX_QUEUE = 50 -- unsnippeted commands remembered per block
+
+-- ignored(cfg, rec): the command's first word or directory is on an opt-out list.
+function M.ignored(cfg, rec)
+  local word = (rec.cmd or ""):match("^%s*(%S+)")
+  if word then
+    word = word:match("([^/]*)$")
+    for _, c in ipairs(cfg.ignore_cmds or {}) do
+      if c == word then return true end
+    end
+  end
+  local cwd = rec.cwd or ""
+  for _, d in ipairs(cfg.ignore_dirs or {}) do
+    d = d:gsub("^~", os.getenv("HOME") or "~"):gsub("/+$", "")
+    if d ~= "" and (cwd == d or cwd:sub(1, #d + 1) == d .. "/") then return true end
+  end
+  return false
+end
+
+-- scrub returns the redaction function for cfg (identity when switched off).
+function M.scrub(cfg)
+  return function(text)
+    if cfg.redact then return redact.redact(text, cfg.redact_patterns) end
+    return text
+  end
+end
+
+-- A bounded "seen" set: remembers the last `max` ids.
+local function ring(max)
+  local set, order, head = {}, {}, 0
+  return {
+    has = function(id) return set[id] end,
+    add = function(id)
+      if set[id] then return end
+      set[id] = true
+      head = head + 1
+      order[head] = id
+      local old = order[head - max]
+      if old then
+        set[old] = nil
+        order[head - max] = nil
+      end
+    end,
+  }
+end
 
 -- run registers the handler. Top-level script code was seen to run twice in
 -- one `rex do` process (docs do not say why), so `done` makes a second
 -- registration harmless: a command is snippeted at most once.
 function M.run(cfg)
-  local ok, err = store.mkdir(cfg.dir .. "/snippets")
-  if not ok then error("rex-ledger: cannot create " .. cfg.dir .. "/snippets: " .. tostring(err), 0) end
+  if not cfg.snippets then
+    rex.log("info", "rex-ledger: snippets are switched off (snippets=false); recorder not started") -- docs: reference/lua rex.log
+    return
+  end
+  local ok, err = store.private_tree(cfg)
+  if not ok then error("rex-ledger: cannot create " .. cfg.dir .. ": " .. tostring(err), 0) end
+  local pruned = store.prune(cfg)
+  if pruned.commands + pruned.snippets > 0 then
+    rex.log("info", string.format("rex-ledger: pruned %d command and %d snippet day files", pruned.commands, pruned.snippets))
+  end
   local poller = store.poller(cfg)
-  local pending = {} -- block id -> newest command record not yet snippeted
-  local done = {} -- command id -> true
+  local pending = {} -- block id -> queue (array) of command records not yet snippeted
+  local done = ring(MAX_DONE) -- command id -> true
+  local counts = {} -- day -> snippets written by this process (seeded from the file)
 
-  -- terminal.pwd_changed fires at every prompt when the shell reports its
-  -- directory (the hook does, with OSC 7), so it doubles as "a command just
-  -- finished". The hook writes the record before it prints OSC 7, so the
-  -- record is in the file by the time this runs.
-  -- docs: automate/lua-events rex.on; reference/events "Terminal Events"
-  rex.on("terminal.pwd_changed", function(ctx)
-    if not ctx.block_id then return end
-    for _, rec in ipairs(poller:poll()) do
-      if rec.block then pending[rec.block] = rec end
+  local function over_cap(day)
+    if not counts[day] then counts[day] = store.count_lines(store.path(cfg, "snippets", day)) end
+    return counts[day] >= (cfg.max_snippets_per_day or math.huge)
+  end
+
+  local function snippet(ctx, rec, late)
+    if done.has(rec.id) then return end
+    done.add(rec.id)
+    if M.ignored(cfg, rec) then return end
+    if over_cap(rec._day) then
+      if counts[rec._day] == (cfg.max_snippets_per_day or 0) then
+        rex.log("warn", "rex-ledger: snippet cap reached for " .. rec._day .. "; no more snippets today")
+        counts[rec._day] = counts[rec._day] + 1 -- warn once
+      end
+      return
     end
-    local rec = pending[ctx.block_id]
-    if not rec or done[rec.id] then return end
-    pending[ctx.block_id] = nil
-    done[rec.id] = true
-    local snip, serr = capture.tail(ctx.session_id, ctx.block_id, cfg.snippet_bytes, rec.cmd)
+    local snip, serr = capture.tail(ctx.session_id, ctx.block_id, cfg.snippet_bytes, rec.cmd, M.scrub(cfg))
     if not snip then
       rex.log("warn", "rex-ledger: no snippet for " .. rec.id .. ": " .. tostring(serr)) -- docs: reference/lua rex.log
       return
     end
+    local text = snip.text
     local wrote, werr = store.append(cfg, "snippets", rec._day, {
       v = 1,
       kind = "snippet",
@@ -48,13 +112,46 @@ function M.run(cfg)
       mode = "tail",
       anchored = snip.anchored,
       truncated = snip.truncated,
+      -- late: other commands finished before this snippet was taken, so the
+      -- text can hold their output instead of this command's.
+      late = late or nil,
+      redacted = cfg.redact or nil,
       total = snip.total,
-      bytes = #snip.text,
-      text = snip.text,
+      bytes = #text,
+      text = text,
     })
     if not wrote then
       rex.log("warn", "rex-ledger: cannot write snippet: " .. tostring(werr)) -- docs: reference/lua rex.log
+    else
+      counts[rec._day] = (counts[rec._day] or 0) + 1
     end
+  end
+
+  -- terminal.pwd_changed fires at every prompt when the shell reports its
+  -- directory (the hook does, with OSC 7), so it doubles as "a command just
+  -- finished". The hook writes the record before it prints OSC 7, so the
+  -- record is in the file by the time this runs.
+  -- docs: automate/lua-events rex.on; reference/events "Terminal Events"
+  rex.on("terminal.pwd_changed", function(ctx)
+    if not ctx.block_id then return end
+    for _, rec in ipairs(poller:poll()) do
+      if rec.block and not done.has(rec.id) then
+        local q = pending[rec.block]
+        if not q then
+          q = {}
+          pending[rec.block] = q
+        end
+        q[#q + 1] = rec
+        if #q > MAX_QUEUE then table.remove(q, 1) end
+      end
+    end
+    local q = pending[ctx.block_id]
+    if not q or #q == 0 then return end
+    pending[ctx.block_id] = nil
+    -- One prompt, possibly several finished commands (a prompt returned late,
+    -- or events were coalesced). Every one gets a snippet; all but the newest
+    -- are marked late, because the pane now shows the newest one's output too.
+    for i, rec in ipairs(q) do snippet(ctx, rec, i < #q) end
   end)
 end
 
