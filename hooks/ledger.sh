@@ -8,27 +8,53 @@
 # (default dir: ${XDG_DATA_HOME:-~/.local/share}/rex-ledger). The format is
 # described in docs/DESIGN.md. Nothing here needs Rex or the Lua recorder.
 #
-# Status: bash is TESTED (bash 5.3). zsh is UNTESTED: zsh was not installed
-# where this was written, so the zsh branches are written from the zsh manual.
+# Status: bash 5 is TESTED (bash 5.3; tests/hook.sh). zsh is UNTESTED: zsh was
+# not installed where this was written (mise cannot install it), so the zsh
+# branches are written from the zsh manual. Needs bash >= 5.0 (EPOCHREALTIME)
+# or zsh; any other shell prints one line to stderr and records nothing.
+#
+# SECRETS: command lines are redacted before they are written (best effort, see
+# README "Secrets and privacy"). Lines you hid from history (leading space with
+# HISTCONTROL=ignorespace, ignoredups) are NOT recorded.
 #
 # Environment knobs (all optional):
 #   REX_LEDGER_DIR          data directory
 #   REX_LEDGER_ACTOR        force the actor: "human" or "agent"
 #   REX_LEDGER_AGENT_VARS   space-separated env var names that mark an agent
 #                           shell (default: "AI_AGENT CLAUDECODE")
-#   REX_LEDGER_MAX_CMD      longest command text stored, in bytes (default 2000)
+#   REX_LEDGER_MAX_CMD      longest command text stored, in bytes (default 2000;
+#                           a whole record is always kept under 4000 bytes)
+#   REX_LEDGER_REDACT       set to 0 to store command lines unredacted
+#   REX_LEDGER_REDACT_EXTRA extra ERE patterns, one per line; an optional first
+#                           group is kept, the rest of the match is replaced
+#   REX_LEDGER_IGNORE_CMDS  space-separated command names never recorded
+#   REX_LEDGER_IGNORE_DIRS  colon-separated directories (and below) never recorded
+#   REX_LEDGER_HIDDEN       set to 1 to also record lines kept out of history
 #   REX_LEDGER_OSC7         set to 0 to stop printing OSC 7 (see below)
 
 [ -n "${__RL_LOADED-}" ] && return 0
 case $- in *i*) ;; *) return 0 ;; esac # interactive shells only
+if [ -z "${BASH_VERSION-}${ZSH_VERSION-}" ]; then
+  echo "rex-ledger: unsupported shell (needs bash 5+ or zsh); hook not loaded" >&2
+  return 0
+fi
+# REX_LEDGER_FAKE_BASH_MAJOR only exists so tests can simulate an old bash.
+if [ -n "${BASH_VERSION-}" ] && [ "${REX_LEDGER_FAKE_BASH_MAJOR:-${BASH_VERSINFO[0]}}" -lt 5 ]; then
+  echo "rex-ledger: bash ${BASH_VERSION} is too old (needs 5.0 for EPOCHREALTIME); hook not loaded" >&2
+  return 0
+fi
 __RL_LOADED=1
 
 __RL_DIR=${REX_LEDGER_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/rex-ledger}
 __RL_MAXCMD=${REX_LEDGER_MAX_CMD:-2000}
+case $__RL_MAXCMD in '' | *[!0-9]*) __RL_MAXCMD=2000 ;; esac
 __RL_AGENT_VARS=${REX_LEDGER_AGENT_VARS:-"AI_AGENT CLAUDECODE"}
 __RL_HOST=${HOSTNAME:-${HOST:-unknown}}
 __RL_TTY=$(tty 2>/dev/null) || __RL_TTY=
-mkdir -p "$__RL_DIR/commands" 2>/dev/null
+# The ledger holds command lines: keep it private to this user.
+(umask 077; mkdir -p "$__RL_DIR/commands") 2>/dev/null
+chmod 700 "$__RL_DIR" "$__RL_DIR/commands" 2>/dev/null
+chmod 600 "$__RL_DIR"/commands/*.jsonl 2>/dev/null
 
 if [ -n "${ZSH_VERSION-}" ]; then
   __RL_SHELL=zsh
@@ -38,6 +64,40 @@ else
   __RL_SHELL=bash
   __rl_now() { REPLY=${EPOCHREALTIME/[.,]/}; REPLY=$((REPLY / 1000)); } # ms, no fork
 fi
+
+# __rl_bytes STRING -> REPLY is its length in bytes (not characters).
+__rl_bytes() {
+  if [ "$__RL_SHELL" = zsh ]; then
+    REPLY=$(printf %s "$1" | wc -c) # UNTESTED zsh path
+  else
+    local LC_ALL=C
+    REPLY=${#1}
+  fi
+}
+
+# __rl_cut STRING MAXBYTES -> REPLY holds at most MAXBYTES bytes of STRING,
+# never ending inside a UTF-8 character; __rl_cut_hit is 1 when text was cut.
+# ${s:0:n} counts characters in a UTF-8 locale, so bash slices under LC_ALL=C.
+__rl_cut() {
+  __rl_cut_hit=
+  if [ "$__RL_SHELL" = zsh ]; then
+    # UNTESTED: zsh slices bytes with the multibyte option off.
+    local s=$1 n=$2
+    setopt localoptions nomultibyte 2>/dev/null
+    if [ "${#s}" -gt "$n" ]; then s=${s[1,$n]}; __rl_cut_hit=1; fi
+    REPLY=$s
+    return 0
+  fi
+  local LC_ALL=C s=$1 n=$2 c
+  if [ "${#s}" -gt "$n" ]; then
+    s=${s:0:n}
+    __rl_cut_hit=1
+    while c=${s: -1}; [[ $c == [$'\x80'-$'\xbf'] ]]; do s=${s%?}; done
+    c=${s: -1}
+    [[ $c == [$'\xc0'-$'\xff'] ]] && s=${s%?}
+  fi
+  REPLY=$s
+}
 
 # __rl_esc STRING -> REPLY holds STRING escaped for use inside a JSON string.
 __rl_esc() {
@@ -79,7 +139,7 @@ __rl_actor() {
   fi
   for v in $__RL_AGENT_VARS; do
     case $v in *[!A-Za-z0-9_]* | [0-9]*) continue ;; esac
-    eval "val=\${$v-}"
+    if [ -n "${ZSH_VERSION-}" ]; then val=${(P)v-}; else val=${!v-}; fi # UNTESTED in zsh
     if [ -n "$val" ]; then
       __rl_actor_v=agent
       __rl_actor_src=env:$v
@@ -96,30 +156,97 @@ rex_ledger_actor() {
   esac
 }
 
+# Redaction. Best effort, not a guarantee: it catches the common shapes below
+# and anything in REX_LEDGER_REDACT_EXTRA. Each ERE has its first group kept
+# (the "NAME=" or "Bearer " part); everything else it matches is replaced.
+__RL_REDACT_RES=(
+  '(ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|sk-|xox[abprs]-|AKIA|eyJ)[A-Za-z0-9_.-]{12,}'
+  '(Bearer[[:space:]]+)[A-Za-z0-9._~+/=-]{8,}'
+  '(Authorization:?[[:space:]]*[A-Za-z]+[[:space:]]+)[^[:space:]"'"'"']{8,}'
+  '(://[^/:@[:space:]]+:)[^/@[:space:]]+@'
+  '((^|[[:space:]])(mysql|mysqldump|mysqladmin|mariadb)[^|;&]*[[:space:]]-p)[^[:space:]]+'
+  '(sshpass[[:space:]]+-p[[:space:]]*)[^[:space:]]+'
+  '(curl[^|;&]*[[:space:]]-u[[:space:]]*[^:[:space:]]+:)[^[:space:]]+'
+  '([A-Za-z0-9_.-]*(secret|token|passw(or)?d|api_?key|private_?key|access_?key|credential|_key)[A-Za-z0-9_.-]*[=:][[:space:]]*)("[^"]*"|'"'"'[^'"'"']*'"'"'|[^[:space:]"'"'"';|&<>$][^[:space:]"'"'"';|&]*)'
+  '(--?[A-Za-z-]*(password|passwd|secret|token|api-?key)[A-Za-z-]*[[:space:]]+)("[^"]*"|'"'"'[^'"'"']*'"'"'|[^[:space:]"'"'"';|&<>$-][^[:space:]"'"'"';|&]*)'
+)
+
+# __rl_redact STRING -> REPLY with secrets replaced by [REDACTED].
+__rl_redact() {
+  local s=$1 out m re nc=
+  if [ "${REX_LEDGER_REDACT-1}" = 0 ]; then REPLY=$s; return 0; fi
+  shopt -q nocasematch && nc=1
+  shopt -s nocasematch
+  local -a res=("${__RL_REDACT_RES[@]}")
+  if [ -n "${REX_LEDGER_REDACT_EXTRA-}" ]; then
+    local line
+    while IFS= read -r line; do [ -n "$line" ] && res+=("$line"); done <<<"$REX_LEDGER_REDACT_EXTRA"
+  fi
+  for re in "${res[@]}"; do
+    out=
+    while [[ $s =~ $re ]]; do
+      m=${BASH_REMATCH[0]}
+      [ -n "$m" ] || break
+      out+=${s%%"$m"*}${BASH_REMATCH[1]}"[REDACTED]"
+      s=${s#*"$m"}
+    done
+    s=$out$s
+  done
+  [ -n "$nc" ] || shopt -u nocasematch
+  REPLY=$s
+}
+
+# __rl_ignored CMD: succeeds when this command or the current directory is on
+# an opt-out list (REX_LEDGER_IGNORE_CMDS / REX_LEDGER_IGNORE_DIRS).
+__rl_ignored() {
+  local w d
+  if [ -n "${REX_LEDGER_IGNORE_CMDS-}" ]; then
+    w=${1#"${1%%[![:space:]]*}"}
+    w=${w%%[[:space:]]*}
+    w=${w##*/}
+    for d in $REX_LEDGER_IGNORE_CMDS; do [ "$w" = "$d" ] && return 0; done
+  fi
+  if [ -n "${REX_LEDGER_IGNORE_DIRS-}" ]; then
+    local IFS=:
+    for d in $REX_LEDGER_IGNORE_DIRS; do
+      d=${d/#\~/$HOME}
+      d=${d%/}
+      [ -n "$d" ] || continue
+      case $PWD in "$d" | "$d"/*) return 0 ;; esac
+    done
+  fi
+  return 1
+}
+
 # __rl_record EXIT: append the finished command to today's file.
 __rl_record() {
-  local rc=$1 end dur day cmd trunc=false id cwd user
-  local j_cmd j_cwd j_host j_user j_tty j_sess j_block j_src j_id
+  local rc=$1 end dur day cmd trunc=false id cwd user line file cap t
+  local j_cmd j_cwd j_host j_user j_tty j_sess j_block j_src j_id host tty sess block
   __rl_now
   end=$REPLY
   dur=$((end - __rl_start))
   cmd=$__rl_cmd
   [ -n "$cmd" ] || return 0
-  if [ "${#cmd}" -gt "$__RL_MAXCMD" ]; then
-    cmd=${cmd:0:$__RL_MAXCMD}
-    trunc=true
-  fi
-  cwd=${PWD:0:1000}
-  user=${USER:-${LOGNAME-}}
-  id=$__RL_HOST.$$.$__rl_start
+  __rl_ignored "$cmd" && return 0
+  # Redact first, so a cut can never leave half a secret behind. The first cut
+  # only bounds the cost of redacting a huge line.
+  __rl_cut "$cmd" 16384; cmd=$REPLY
+  [ -n "$__rl_cut_hit" ] && trunc=true
+  __rl_redact "$cmd"; cmd=$REPLY
+  __rl_cut "$PWD" 512; cwd=$REPLY
+  __rl_cut "$__RL_HOST" 128; host=$REPLY
+  user=${USER:-${LOGNAME-}}; __rl_cut "$user" 128; user=$REPLY
+  __rl_cut "$__RL_TTY" 128; tty=$REPLY
+  __rl_cut "${REX_SESSION-}" 128; sess=$REPLY
+  __rl_cut "${REX_BLOCK-}" 128; block=$REPLY
+  id=$host.$$.$__rl_start
   __rl_actor
-  __rl_str "$cmd"; j_cmd=$REPLY
   __rl_str "$cwd"; j_cwd=$REPLY
-  __rl_str "$__RL_HOST"; j_host=$REPLY
+  __rl_str "$host"; j_host=$REPLY
   __rl_str "$user"; j_user=$REPLY
-  __rl_str "$__RL_TTY"; j_tty=$REPLY
-  __rl_str "${REX_SESSION-}"; j_sess=$REPLY
-  __rl_str "${REX_BLOCK-}"; j_block=$REPLY
+  __rl_str "$tty"; j_tty=$REPLY
+  __rl_str "$sess"; j_sess=$REPLY
+  __rl_str "$block"; j_block=$REPLY
   __rl_str "$__rl_actor_src"; j_src=$REPLY
   __rl_str "$id"; j_id=$REPLY
   if [ "$__RL_SHELL" = zsh ]; then
@@ -127,11 +254,26 @@ __rl_record() {
   else
     printf -v day '%(%Y-%m-%d)T' $((end / 1000))
   fi
-  # One printf, one O_APPEND write, one line well under 4 KiB.
-  printf '{"v":1,"kind":"command","id":%s,"ts":%d,"dur_ms":%d,"exit":%d,"cmd":%s,"trunc":%s,"cwd":%s,"host":%s,"user":%s,"shell":"%s","pid":%d,"tty":%s,"session":%s,"block":%s,"actor":"%s","actor_src":%s}\n' \
-    "$j_id" "$__rl_start" "$dur" "$rc" "$j_cmd" "$trunc" "$j_cwd" "$j_host" "$j_user" \
-    "$__RL_SHELL" "$$" "$j_tty" "$j_sess" "$j_block" "$__rl_actor_v" "$j_src" \
-    >>"$__RL_DIR/commands/$day.jsonl" 2>/dev/null
+  # Build the whole line first and shrink the command until the line is under
+  # 4000 bytes (JSON escaping can double it). One printf of a line below the
+  # 4096-byte stdio buffer is one O_APPEND write(2), so shells do not interleave.
+  cap=$__RL_MAXCMD
+  while :; do
+    __rl_cut "$cmd" "$cap"
+    t=$trunc
+    [ -n "$__rl_cut_hit" ] && t=true
+    __rl_str "$REPLY"; j_cmd=$REPLY
+    printf -v line '{"v":1,"kind":"command","id":%s,"ts":%d,"dur_ms":%d,"exit":%d,"cmd":%s,"trunc":%s,"cwd":%s,"host":%s,"user":%s,"shell":"%s","pid":%d,"tty":%s,"session":%s,"block":%s,"actor":"%s","actor_src":%s}' \
+      "$j_id" "$__rl_start" "$dur" "$rc" "$j_cmd" "$t" "$j_cwd" "$j_host" "$j_user" \
+      "$__RL_SHELL" "$$" "$j_tty" "$j_sess" "$j_block" "$__rl_actor_v" "$j_src"
+    __rl_bytes "$line"
+    [ "$REPLY" -le 4000 ] && break
+    cap=$((cap * 3 / 4))
+    [ "$cap" -gt 0 ] || return 0
+  done
+  file=$__RL_DIR/commands/$day.jsonl
+  [ -e "$file" ] || (umask 077; : >>"$file") 2>/dev/null
+  printf '%s\n' "$line" >>"$file" 2>/dev/null
 }
 
 # Rex does not add shell integration to a plain shell, so terminal.pwd_changed
@@ -162,6 +304,10 @@ if [ "$__RL_SHELL" = zsh ]; then
     __rl_now
     __rl_start=$REPLY
     __rl_cmd=$1
+    # Lines hidden from history (HIST_IGNORE_SPACE) are not recorded.
+    if [[ -o histignorespace && $1 == [[:space:]]* && ${REX_LEDGER_HIDDEN-0} != 1 ]]; then
+      __rl_cmd=
+    fi
   }
   __rl_precmd_zsh() {
     local rc=$?
@@ -182,6 +328,13 @@ elif [ -n "${bash_preexec_imported-}${__bp_imported-}" ]; then
     __rl_now
     __rl_start=$REPLY
     __rl_cmd=$1
+    # bash-preexec strips "ignorespace" from HISTCONTROL (its
+    # __bp_adjust_histcontrol), so a line typed with a leading space IS in
+    # history and HISTCMD cannot tell it apart (OBSERVED). A leading space is
+    # the "do not record this" idiom, so honour it here instead.
+    case $1 in
+      [[:space:]]*) [ "${REX_LEDGER_HIDDEN-0}" = 1 ] || __rl_cmd= ;;
+    esac
   }
   __rl_precmd_bp() {
     local rc=$?
@@ -206,15 +359,22 @@ else
     __rl_have=1
     __rl_now
     __rl_start=$REPLY
+    # HISTCMD is the history number of the line being run. At the prompt it is
+    # N (what the next line will get, saved by __rl_prompt_end). A line that
+    # was added to history keeps N while it runs; a line that was not added
+    # (ignorespace, ignoredups) runs with N-1, the previous line's number. In
+    # that case `history 1` is an OLDER line: never record it. (OBSERVED, bash
+    # 5.3, tests/hook.sh.)
     local h
-    if [ "$HISTCMD" != "$__rl_last_histcmd" ]; then
-      __rl_last_histcmd=$HISTCMD
+    if [ "$HISTCMD" = "$__rl_last_histcmd" ]; then
       h=$(HISTTIMEFORMAT= builtin history 1)
       h=${h#"${h%%[![:space:]]*}"} # trim leading blanks
       h=${h#*[[:space:]]}          # drop the history number
       h=${h#"${h%%[![:space:]]*}"}
+    elif [ "${REX_LEDGER_HIDDEN-0}" = 1 ]; then
+      h=$BASH_COMMAND # opt-in: the line was kept out of history
     else
-      h=$BASH_COMMAND # line was not added to history (ignorespace etc.)
+      h= # kept out of history (or unknown): record nothing
     fi
     __rl_cmd=$h
   }
@@ -231,6 +391,9 @@ else
   __rl_prompt_end() {
     local rc=$?
     __rl_in_prompt=
+    # Where HISTCMD stands at the prompt, after PROMPT_COMMAND (history -a/-n)
+    # has run. Compared with HISTCMD when the next command starts.
+    __rl_last_histcmd=$HISTCMD
     return "$rc"
   }
   trap '__rl_preexec_bash' DEBUG
