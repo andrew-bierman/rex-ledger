@@ -179,3 +179,7 @@ bash tests/hook.sh   # hook tests only
 ```
 
 `tests/smoke.sh` creates a session labelled `spike-rex-ledger`, points the hook and the recorder at a scratch directory under `~/.cache/rex-ledger/test/`, types commands, runs `tests/verify.lua` inside the Rex runtime, and destroys the session. It scrubs `REX_SESSION` and `REX_BLOCK` so it cannot write into the pane you run it from. It never touches `~/.config/rex`.
+
+## License
+
+GPL-3.0-only (SPDX: `GPL-3.0-only`). See [LICENSE](LICENSE).
