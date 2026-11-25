@@ -184,7 +184,7 @@ Tested: `tests/hook.sh` runs the hook in real interactive bash 5.3 processes. It
 Limits you will meet:
 
 - **Output is a tail, not the command's own output.** Rex's API returns only scrollback, in byte ranges. A snippet is the last 4000 bytes at the next prompt, cut to start at the command line when that line is still in range. It ends with the new prompt line. Short commands look right. A command that printed more than the window shows only its end. An empty Enter also triggers a snippet for the previous command, so a snippet can belong to an earlier command than the one on screen.
-- **Commands that ran before the recorder started, or while it was down, never get snippets.**
+- **Wait for the recorder to print `listening` before running commands whose output you want to capture.** The shell hook can record a command before the recorder is ready. Commands run before `listening` or while the recorder is down keep their hook records only.
 - **Human versus agent is a guess.** Rex events carry no such signal. The hook uses an explicit marker, then `AI_AGENT` or `CLAUDECODE`, else records `human` (`actor_src: default`). Text an agent sends into your pane with `rex send` looks like typing. Commands an agent runs in its own non-interactive shell never reach the hook. This was not observed with a real agent.
 - **Exit code and duration come from the shell**, not from Rex events. `exit` is `$?` of the whole command line.
 - Records exist only for shells that sourced the hook. Remote (ssh) shells write to their own disk.
