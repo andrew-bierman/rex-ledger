@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Smoke test against a live Rex server, in a throwaway session labelled
-# "spike-rex-ledger" that is destroyed at the end. It never touches
+# "test-rex-ledger" that is destroyed at the end. It never touches
 # ~/.config/rex, your sessions, or the default data directory.
 #
 # What it does:
@@ -57,7 +57,7 @@ PS1='\w \$ '
 RC
 
 echo "== new throwaway session"
-rx new spike-rex-ledger --json --shell none -c "$ROOT" -- bash --rcfile "$RUN/rc.bash" -i >"$RUN/session.json" || fail "rex new"
+rx new test-rex-ledger --json --shell none -c "$ROOT" -- bash --rcfile "$RUN/rc.bash" -i >"$RUN/session.json" || fail "rex new"
 SID=$(sed -n 's/.*"session_id": *"\([^"]*\)".*/\1/p' "$RUN/session.json" | head -1)
 BID=$(sed -n 's/.*"\(block:[^"]*\)".*/\1/p' "$RUN/session.json" | head -1)
 [ -n "$SID" ] && [ -n "$BID" ] || fail "could not read ids from $RUN/session.json"

@@ -41,4 +41,4 @@ two paths implemented "the same" rule and drifted.
 - Stale recorder state after SIGKILL (leftover `rex do recorder.lua` processes, lock or pid files) has no test; test recorders only expire via `--for`.
 - `rex.ui.pick` is stubbed in tests; no real UI client answers it.
 - `expect=N` exact-count guard for `ledger_forget` with `confirm=true` was considered and skipped as new API surface.
-- Smoke tests use a throwaway session labelled `spike-rex-ledger`, not a `ce-pass-` label.
+- Smoke tests use a throwaway session labelled `test-rex-ledger`, not a `ce-pass-` label.

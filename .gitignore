@@ -5,3 +5,7 @@
 # local scratch; tests write under ~/.cache/rex-ledger, never here
 .cache/
 tmp/
+
+# env / logs
+.env
+*.log
