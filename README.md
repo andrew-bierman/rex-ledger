@@ -2,18 +2,18 @@
 
 A searchable history of every command you run in your [Rex](https://www.superlogical.com/rex) panes, with actions to re-run a command, jump to its pane or read its output.
 
+Status: preview. Tested on Linux with Rex 0.1.0-preview.22 and bash 5.3. Read [Limitations](#limitations-and-what-is-untested) and [Secrets and privacy](#secrets-and-privacy) before relying on it.
+
 ## Why
 
 Shell history forgets where a command ran, which Rex pane ran it, whether it failed and who ran it, you or an agent. rex-ledger records that for each command. You search it from the Rex palette.
-
-Status: preview. Built and tested against Rex 0.1.0-preview.22 on Linux with bash 5.3. Read [Limitations](#limitations-and-what-is-untested) and [Secrets and privacy](#secrets-and-privacy) before relying on it.
 
 ## Install
 
 You need:
 
-- Rex 0.1.0-preview.22 or later (`rex` on your `PATH`).
-- bash 5.0 or later. zsh is untested. On older bash the hook prints one line to stderr and records nothing.
+- Rex with `rex` on your `PATH`. Tested on 0.1.0-preview.22 only. Later versions are expected to work but are untested.
+- bash 5.0 or later (`EPOCHREALTIME`). Tested on bash 5.3 only. zsh is untested. On older bash the hook prints one line to stderr and records nothing (tested by simulation, not on a real bash 3 or 4).
 - git. No other tools.
 
 1. Clone the plugin where Rex's `require` finds it:
@@ -22,7 +22,7 @@ You need:
    git clone https://github.com/andrew-bierman/rex-ledger ~/.config/rex/plugins/rex-ledger
    ```
 
-2. Add this to `~/.config/rex/init.lua` (rex-ledger never edits it for you). `key` is optional:
+2. Add this to `~/.config/rex/init.lua`. Create the file if it does not exist. rex-ledger never edits it for you. `key` is optional:
 
    ```lua
    require("plugins.rex-ledger").setup({ key = "ctrl+alt+h" })
@@ -34,6 +34,8 @@ You need:
    rex config check
    rex config reload
    ```
+
+   The check must print `exists: yes` and `actions: 7`. If it prints `exists: no` or `actions: 0`, Rex did not find your `init.lua`, and nothing was verified.
 
 4. Record commands. Add this as the last line of `~/.bashrc`:
 
@@ -53,7 +55,16 @@ You need:
 
 ## Quick start
 
-In a new Rex pane:
+To try the actions without editing any config, run this from the clone. It loads the plugin from `tests/config.lua`:
+
+```sh
+cd ~/.config/rex/plugins/rex-ledger
+rex do tests/config.lua --action ledger_list failed=true --json
+```
+
+It returns `"count": 0` until the hook (install step 4) has recorded a command.
+
+With the install done, in a new Rex pane:
 
 ```sh
 ls /does-not-exist
@@ -63,7 +74,7 @@ rex do ledger_list failed=true limit=5 --json
 
 Or press `ctrl+alt+h` (or open the palette, category "Ledger") and run `ledger_search`.
 
-Real output from a throwaway session (home path, host and user replaced, ids shortened, some fields trimmed; the actor is `agent` because the shell ran inside an agent session):
+Real output from a throwaway session (home path, directory, host and user replaced, ids shortened, some fields trimmed; the actor is `agent` because the shell ran inside an agent session):
 
 ```text
 $ rex do ledger_list failed=true limit=3 --json
@@ -75,7 +86,7 @@ $ rex do ledger_list failed=true limit=3 --json
       "actor_src": "env:AI_AGENT",
       "block": "block:01a2...",
       "cmd": "ls /does-not-exist",
-      "cwd": "~/Code/rex-ledger",
+      "cwd": "~/src/demo",
       "dur_ms": 3,
       "exit": 2,
       "host": "myhost",
@@ -109,51 +120,45 @@ Filters: `query` matches the command or directory, case-insensitively. `failed=t
 
 `ledger_search` offers **Put on this pane's prompt** (types the command, does not run it) and **Run in this pane...** (asks again, with the full command and both directories on screen, before pressing Enter). `ledger_rerun` only types unless `enter=true`.
 
-Enter is never pressed for commands over 500 bytes, commands with any control character (newline, tab, ESC...), cut commands, or when the pane is not at a shell prompt. Nothing is typed unless the pane's foreground process is a shell (bash, zsh, fish, sh, dash, ksh, nu); `force=true` overrides that for typing only. The result's `enter_refused` field says why Enter was withheld. The recorded directory is the one the command ended in, not where it started.
+Enter is never pressed for commands over 500 bytes, commands with any control character (newline, tab, ESC...), cut commands, or when the pane is not at a shell prompt. Nothing is typed unless the pane's foreground process is a shell (bash, zsh, fish, sh, dash, ksh or nu; the tests only check that a pane running another program is refused, so only bash was exercised); `force=true` overrides that for typing only. The result's `enter_refused` field says why Enter was withheld. The recorded directory is the one the command ended in, not where it started.
 
 ## Configuration
 
-`setup{}` options, all optional:
+All options are optional. Each is set in `setup{}` in `init.lua`, in an environment variable, or both. The shell hook and the recorder are separate processes and read **environment variables only**. Options marked `setup` apply to the actions only.
 
-| Option | Default | Meaning |
-| --- | --- | --- |
-| `key` | none | Key bound to `ledger_search`. |
-| `dir` | `~/.local/share/rex-ledger` (env `REX_LEDGER_DIR`) | Data directory. |
-| `days` | `30` | How far back search looks. |
-| `limit` | `500` | Most entries a search shows (Rex allows 2000 per picker). |
-| `snippet_bytes` | `4000` (env `REX_LEDGER_SNIPPET_BYTES`) | Largest output snippet the recorder stores. |
-| `pager` | `{ "less", "-R" }` | Command used to show output in a window. |
-| `view_dir` | `~/.cache/rex-ledger/view` | Where shown output is written. |
-| `redact` | `true` (env `REX_LEDGER_REDACT=0` turns it off) | Redact secrets in snippets. |
-| `redact_patterns` | `{}` | Extra Lua patterns replaced in snippets. A first capture is kept. |
-| `snippets` | `true` (env `REX_LEDGER_SNIPPETS=0`) | `false`: the recorder stores no output at all. |
-| `ignore_cmds`, `ignore_dirs` | none (env `REX_LEDGER_IGNORE_CMDS`, `REX_LEDGER_IGNORE_DIRS`) | Command names and directories the recorder never snippets. |
-| `retention_days` | `365` | `ledger_prune` and recorder start delete command day files older than this (0 keeps all). |
-| `snippet_retention_days` | `30` | Same, for snippet files. |
-| `max_snippets_per_day` | `5000` | Most snippets the recorder writes per day. |
+| Option | Set with | Environment variable | Default | Meaning |
+| --- | --- | --- | --- | --- |
+| `key` | setup | | none | Key bound to `ledger_search`. |
+| `dir` | both | `REX_LEDGER_DIR` | `~/.local/share/rex-ledger` | Data directory. |
+| `days` | setup | | `30` | How far back search looks. |
+| `limit` | setup | | `500` | Most entries a search shows (Rex allows 2000 per picker). |
+| `pager` | setup | | `{ "less", "-R" }` | Command that shows output in a window. |
+| `view_dir` | setup | | `~/.cache/rex-ledger/view` | Where shown output is written. |
+| `snippets` | both | `REX_LEDGER_SNIPPETS=0` | `true` | `false`: the recorder stores no output. |
+| `snippet_bytes` | both | `REX_LEDGER_SNIPPET_BYTES` | `4000` | Largest snippet the recorder stores. |
+| `redact` | both | `REX_LEDGER_REDACT=0` | `true` | Redact secrets. The hook and recorder read the variable. |
+| `redact_patterns` | both | `REX_LEDGER_REDACT_PATTERNS` | none | Extra Lua patterns for snippets (one per line in the variable). A first capture is kept. |
+| | env | `REX_LEDGER_REDACT_EXTRA` | none | Extra ERE patterns for command lines in the hook, one per line. An optional first group is kept. |
+| `ignore_cmds` | both | `REX_LEDGER_IGNORE_CMDS` | none | Command names never recorded (space-separated). |
+| `ignore_dirs` | both | `REX_LEDGER_IGNORE_DIRS` | none | Directories never recorded (colon-separated). |
+| `retention_days` | both | `REX_LEDGER_RETENTION_DAYS` | `365` | `ledger_prune` and recorder start delete command day files older than this. 0 keeps all. |
+| `snippet_retention_days` | both | `REX_LEDGER_SNIPPET_RETENTION_DAYS` | `30` | Same, for snippet files. |
+| `max_snippets_per_day` | both | `REX_LEDGER_MAX_SNIPPETS_PER_DAY` | `5000` | Most snippets the recorder writes per day. |
+| | env | `REX_LEDGER_ACTOR` | none | `human` or `agent`. In a shell, `rex_ledger_actor agent` marks the following commands as agent commands. |
+| | env | `REX_LEDGER_AGENT_VARS` | `AI_AGENT CLAUDECODE` | Env var names that mark an agent shell. |
+| | env | `REX_LEDGER_MAX_CMD` | `2000` | Largest command line stored, in bytes. A whole record is always under 4000 bytes. |
+| | env | `REX_LEDGER_OSC7=0` | on | Stop reporting the directory. The recorder then gets no trigger. |
+| | env | `REX_LEDGER_HIDDEN=1` | off | Also record lines kept out of history. |
 
-**`setup{}` does not reach the recorder.** The recorder is a separate `rex do` process and reads its options from the environment: `REX_LEDGER_DIR`, `REX_LEDGER_SNIPPET_BYTES`, `REX_LEDGER_REDACT`, `REX_LEDGER_REDACT_PATTERNS` (one Lua pattern per line), `REX_LEDGER_SNIPPETS`, `REX_LEDGER_IGNORE_CMDS`, `REX_LEDGER_IGNORE_DIRS`, `REX_LEDGER_RETENTION_DAYS`, `REX_LEDGER_SNIPPET_RETENTION_DAYS` and `REX_LEDGER_MAX_SNIPPETS_PER_DAY`. Setting `redact_patterns`, `ignore_dirs` and the like only in `setup{}` protects nothing in snippets. `setup{}` logs a warning for such options. The recorder logs the values it runs with when it starts. Check that line.
+Set hook variables before sourcing the hook, or in the shell. Set recorder variables in the environment of the `rex do` process.
 
-Hook environment (set before sourcing the hook, or in the shell):
-
-| Variable | Meaning |
-| --- | --- |
-| `REX_LEDGER_DIR` | Data directory. |
-| `REX_LEDGER_ACTOR` | `human` or `agent`. In a shell, `rex_ledger_actor agent` marks the following commands as agent commands. |
-| `REX_LEDGER_AGENT_VARS` | Env var names that mark an agent shell. Default `AI_AGENT CLAUDECODE`. |
-| `REX_LEDGER_MAX_CMD` | Largest command line stored. Default 2000 bytes. A whole record is always under 4000 bytes. |
-| `REX_LEDGER_OSC7=0` | Stop reporting the directory. The recorder then gets no trigger. |
-| `REX_LEDGER_REDACT=0` | Turn redaction off. |
-| `REX_LEDGER_REDACT_EXTRA` | Extra ERE patterns, one per line. An optional first group is kept. |
-| `REX_LEDGER_IGNORE_CMDS` | Space-separated command names never recorded. |
-| `REX_LEDGER_IGNORE_DIRS` | Colon-separated directories never recorded. |
-| `REX_LEDGER_HIDDEN=1` | Also record lines kept out of history. |
+Setting `redact_patterns`, `ignore_dirs` and the like only in `setup{}` protects nothing in snippets, because the recorder never sees `setup{}`. `setup{}` logs a warning for such options. The recorder logs the values it runs with when it starts. Check that line.
 
 ## Secrets and privacy
 
 The ledger stores what you type. Treat `~/.local/share/rex-ledger` like your shell history.
 
-- **Redaction is best effort, not a guarantee.** The hook rewrites command lines before they are written. The recorder rewrites snippets. Covered: `NAME=value` and `NAME: value` where the name mentions secret, token, password, passwd, api key, private key, access key, credential or `_key`; `--password x` and `--token x` style flags; `Authorization:` headers and `Bearer` tokens; token prefixes (`ghp_`, `github_pat_`, `glpat-`, `sk-`, `AKIA`, `xox*-`, JWT `eyJ`); `user:password@` in URLs; `mysql -pPASSWORD`, `sshpass -p`, `curl -u user:pass`. All are matched case-insensitively in command lines and snippets. In snippets only: private key blocks and JSON `"password": "..."`. A secret in any other shape (a bare password on the command line, a value printed by `cat`) is stored as typed. Add your own patterns with `REX_LEDGER_REDACT_EXTRA` (hook) and `redact_patterns` (snippets).
+- **Redaction is best effort, not a guarantee.** The hook rewrites command lines before they are written. The recorder rewrites snippets. It covers common shapes such as `NAME=value` for secret-looking names, `--password x` flags, `Authorization` headers, well-known token prefixes, `user:password@` in URLs, `mysql -p`, `sshpass -p` and `curl -u`. A secret in any other shape (a bare password on the command line, a value printed by `cat`) is stored as typed. The full list, and which shapes a test covers, is in [docs/REDACTION.md](docs/REDACTION.md). Add your own patterns with `REX_LEDGER_REDACT_EXTRA` (hook) and `redact_patterns` (snippets).
 - **Lines you hide from history are not recorded.** That means a leading space with `HISTCONTROL=ignorespace` or `ignoreboth`, and repeats dropped by `ignoredups`. Under bash-preexec (which removes `ignorespace`), any line that starts with a space is skipped. `REX_LEDGER_HIDDEN=1` opts in to recording them.
 - **Opt-outs.** `REX_LEDGER_IGNORE_CMDS` and `REX_LEDGER_IGNORE_DIRS` stop the hook from recording. `snippets = false` stops all output capture.
 - **Permissions.** The data directory and its subdirectories are mode 700 and new files 600. That protects against other local accounts, not against your own processes.
@@ -170,7 +175,7 @@ Three parts. Each is useful without the next.
 
 Inside a Rex pane the hook adds `REX_SESSION` and `REX_BLOCK` to each record and prints OSC 7 at each prompt, so Rex emits `terminal.pwd_changed`. The recorder treats that event as "a command just finished". A snippet taken after other commands finished is marked `late`. One whose command line was not found is marked `anchored: false`. `ledger_output` returns a `warning` for both.
 
-Design, data format and what was observed: [docs/DESIGN.md](docs/DESIGN.md).
+Design, data format and what was observed: [docs/DESIGN.md](docs/DESIGN.md). Its Roadmap section lists ideas that are not built. None of it ships.
 
 ## Limitations and what is untested
 
@@ -186,6 +191,7 @@ Limits you will meet:
 - Needs bash 5.0 or later (`EPOCHREALTIME`). Only Linux was exercised.
 - `ledger_jump` needs the block to still exist. Closed panes give an error.
 - Search reads and sorts every day file in the window. `tests/smoke.sh` prints the time for 40,000 records. Invalid UTF-8 in a command line can make that record unreadable. Such lines are counted in `skipped` and logged.
+- One manual run lost a hook record for a command sent right after the recorder started. Two full smoke runs did not reproduce it and it is not explained. If a command is missing from the ledger, this may be why.
 - The recorder pulls the whole scrollback into a blob each time it takes a snippet. The cost with a very large (tens of MiB) scrollback is unmeasured.
 
 Untested (marked in the code too):
@@ -194,8 +200,10 @@ Untested (marked in the code too):
 - The real **`rex.ui.pick` prompt** (search, the re-run confirmation and the forget confirmation). It asks every connected app, so these flows are tested with the picker stubbed. A stub proves the logic around the answer, not the UI.
 - `ledger_jump` into a **different session** than the one the action runs in. Rex answered 409 for a script not attached to that session. `session.focus_block` in general is also unverified.
 - Recorder survival across a **server restart**, **client reconnect** or runs longer than a few minutes. The test only restarts the recorder process itself. `rex config reload` with this recorder is also untested.
+- The **Enter/typing shell allow-list** beyond bash, and the redaction shapes marked untested in [docs/REDACTION.md](docs/REDACTION.md).
+- Rex versions other than preview.22, and bash versions other than 5.3.
 - Agent markers other than `AI_AGENT` and `CLAUDECODE`.
-- The old-bash refusal is tested by simulation (`REX_LEDGER_FAKE_BASH_MAJOR`), not on a real bash 3 or 4. macOS and Windows.
+- The old-bash refusal is tested by simulation (`REX_LEDGER_FAKE_BASH_MAJOR`), not on a real bash 3 or 4. macOS and Windows are untested.
 - The bash-preexec case in `tests/hook.sh` needs a copy of `bash-preexec.sh` (set `REX_LEDGER_BASH_PREEXEC`, default `~/.cache/rex-ledger/test/bash-preexec.sh`). It is skipped without one.
 
 ## Development
@@ -213,15 +221,13 @@ Notes from past reviews are in [docs/history/](docs/history/).
 
 ## Related projects
 
-- [rex-composer](https://github.com/andrew-bierman/rex-composer)
-- [rex-blocks](https://github.com/andrew-bierman/rex-blocks)
-- [rex-status](https://github.com/andrew-bierman/rex-status)
-- [rex-broadcast](https://github.com/andrew-bierman/rex-broadcast)
-- [rex-worktree-ops](https://github.com/andrew-bierman/rex-worktree-ops)
-- [rex-fleet](https://github.com/andrew-bierman/rex-fleet)
-- [rex-markdown](https://github.com/andrew-bierman/rex-markdown)
-
-rex-blocks reads this ledger's data to show commands as blocks.
+- [rex-blocks](https://github.com/andrew-bierman/rex-blocks): command blocks in a small terminal UI next to the pane. Its docs describe reading this ledger's JSONL format; that is not tested from this repo.
+- [rex-composer](https://github.com/andrew-bierman/rex-composer): a multi-line input editor that sends what you write to the pane.
+- [rex-status](https://github.com/andrew-bierman/rex-status): wrappers that make long-running dev tools report progress to your Rex tab.
+- [rex-broadcast](https://github.com/andrew-bierman/rex-broadcast): sends text or a command to several panes at once.
+- [rex-worktree-ops](https://github.com/andrew-bierman/rex-worktree-ops): gives each git worktree its own ports, database name and Redis namespace.
+- [rex-fleet](https://github.com/andrew-bierman/rex-fleet): runs one command on your Rex hosts at once.
+- [rex-markdown](https://github.com/andrew-bierman/rex-markdown): shows a Markdown file in a split and keeps it updated.
 
 ## License
 
