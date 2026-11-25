@@ -1,7 +1,7 @@
 # rex-ledger shell hook. Source it from an interactive shell's rc file, last:
 #
-#   bash:  source ~/Code/rex-ledger/hooks/ledger.sh      (~/.bashrc)
-#   zsh:   source ~/Code/rex-ledger/hooks/ledger.sh      (~/.zshrc)
+#   bash:  source ~/.config/rex/plugins/rex-ledger/hooks/ledger.sh      (~/.bashrc)
+#   zsh:   source ~/.config/rex/plugins/rex-ledger/hooks/ledger.sh      (~/.zshrc)
 #
 # It appends one JSON line per command to
 #   $REX_LEDGER_DIR/commands/YYYY-MM-DD.jsonl
