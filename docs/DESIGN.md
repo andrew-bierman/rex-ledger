@@ -56,9 +56,9 @@ Snippets live in their own file because they are large: search reads every
 ### `command` record (hook)
 
 ```json
-{"v":1,"kind":"command","id":"nzxt.3899326.1795499300562","ts":1795499300562,
+{"v":1,"kind":"command","id":"myhost.3899326.1795499300562","ts":1795499300562,
  "dur_ms":1003,"exit":0,"cmd":"sleep 1; cd /var/tmp","trunc":false,
- "cwd":"/var/tmp","host":"nzxt","user":"andrew","shell":"bash","pid":3899326,
+ "cwd":"/var/tmp","host":"myhost","user":"alice","shell":"bash","pid":3899326,
  "tty":"/dev/pts/40","session":"session:01a2...","block":"block:01a2...",
  "actor":"human","actor_src":"default"}
 ```
@@ -91,7 +91,7 @@ and now counts them (`skipped`).
 ### `snippet` record (recorder)
 
 ```json
-{"v":1,"kind":"snippet","cmd_id":"nzxt.3899326.1795499300562","ts":1795499300000,
+{"v":1,"kind":"snippet","cmd_id":"myhost.3899326.1795499300562","ts":1795499300000,
  "session":"session:...","block":"block:...","mode":"tail","anchored":true,
  "truncated":false,"total":303,"bytes":69,"text":"/var/tmp $ seq 1 5\n1\n2\n3\n4\n5\n/var/tmp $"}
 ```
@@ -114,14 +114,14 @@ newest wins.
 | Session replay | A third kind, `event` lines (`pwd_changed`, `process_changed`, `ports_changed`, with `ts`, `session`, `block`) in `events/YYYY-MM-DD.jsonl`, merged with `command` records by `ts`. Not built; the format has room for it. |
 | Ports / listeners | Same `event` file; `terminal.ports_changed` carries the payload (DOCS + OBSERVED, below). |
 
-## What the spike found
+## What was observed while designing it
 
 | # | Question | Answer |
 | --- | --- | --- |
 | 1 | Do shell hook + events give per-command exit and duration? | Hook: **yes** (OBSERVED, `false` -> 1, `sleep 2` -> ~2000 ms). Events: **no**. No terminal event carries an exit code; `child_exited` fires only when the whole shell exits (`exit 7` -> `exit_code 7`, then `block_closed`). `pwd_changed` = `{pwd:"file://host/path", owner{pid,name}}` and fires at every prompt, but only because the hook prints OSC 7: Rex adds no shell integration to a plain bash. `process_changed` = `{generation, foreground{pid,user,name,path,invoked_path,argv0,cwd}, ancestors[]}`, sampled, so it misses short commands. `title_changed`/`program_status_changed` fire only on OSC 0 / OSC 7501. |
 | 2 | Human vs agent from `process_changed` ancestors? | **No.** Ancestors are names and argv0 up to the pane shell, and a `rex send`/API write is an ordinary PTY write that looks like typing. Only an in-shell heuristic works: env markers. |
 | 3 | Output snippet from `capture`/`format`? | Whole scrollback only (~64 MiB, DOCS). `format {max_bytes}` returns a head chunk plus `{id,total}`; `blob_read {id,offset,max_bytes}` reads the tail by raw byte offset (<= 960 KiB per call, blobs live ~5 min). A **tail** snippet works (OBSERVED here). Command-scoped capture is **not available**. |
-| 4 | Does a long-running `rex do recorder.lua --all` survive and keep receiving events? | A 5 min run did, including across `rex config reload` (spike). Not tested: server restart, runs over 5 min, client reconnect. I ran the recorder for several minutes at a time and across many sessions without a drop, which is not a longevity test. |
+| 4 | Does a long-running `rex do recorder.lua --all` survive and keep receiving events? | A 5 min run did, including across `rex config reload`. Not tested: server restart, runs over 5 min, client reconnect. I ran the recorder for several minutes at a time and across many sessions without a drop, which is not a longevity test. |
 | 5 | Hook-to-Lua channel? | **Direct JSONL append from the shell.** Durable with no recorder, carries `REX_BLOCK`/`REX_SESSION`, cwd, exit, duration. OSC 7501 rejected below. |
 | 6 | Ports method / event? | No server-level method. `com.superlogical.terminal.ports` (block method) and the `terminal.ports_changed` event exist (OBSERVED: starting an HTTP server fired it, killing it fired an empty list; daemons detached from the terminal are missed). Not used in v1. |
 | 7 | Atuin? | **Extend**, not adopt or reject. See below. |
@@ -135,7 +135,7 @@ newest wins.
 - Prompts go to **every** connected Rex app (DOCS, custom-ui "Which Apps Are Asked"), so the real picker was not run against the live server.
 - Handlers in an `--all` script can call `com.superlogical.terminal.format` / `blob_read` on any session by passing `session_id` and `block_id` explicitly; no `session.attach` was needed (OBSERVED).
 - In a `rex do` script, after `rex.invoke` of an action that **raised an error**, later increments of a plain `local` number captured by a closure were lost (the enclosing local and the closure's upvalue diverged), while table fields and globals were fine. Reproduced with a ten-line script; cause unknown, possibly the same thing as the "top-level code runs twice" quirk. `tests/verify.lua` keeps its failure count in a table because of it; the plugin's own closures only share tables.
-- `rex.block.call` ignores a `block_id` in its 4th argument and targets the script's own block (spike). All block calls here use `rex.call(method, {session_id, block_id, args})`.
+- `rex.block.call` ignores a `block_id` in its 4th argument and targets the script's own block. All block calls here use `rex.call(method, {session_id, block_id, args})`.
 
 ## Decisions
 
@@ -161,7 +161,7 @@ newest wins.
 | **SQLite** as the store | Reject for v1 | The shell hook would fork `sqlite3` per command and fight WAL locking across panes; a single `O_APPEND` write has neither problem. SQLite is fine for a derived index later. |
 | **rex.json**, **rex.exec**, **rex.ui**, **rex.layout**, Lua stdlib `io`/`os` | Use | Rex built-ins; no JSON parser, process runner or picker was written. `rex.exec{"mkdir","-p"}` stands in for the missing Lua mkdir. |
 | **fzf, hstr, McFly** (history search UIs) | Reject | They draw their own TUI in a terminal; `rex.ui.pick` is the palette Rex already offers and needs no extra program. |
-| **Rex community plugins**: `devert/rex-fzf-url` (MIT), `vanducng/rexboard` (MIT) | Conventions only | Read their READMEs: plugin root has `init.lua` exposing `setup{}`, installed under `~/.config/rex/plugins/<name>` and loaded with `require("plugins.<name>").setup({ key = ... })`, with a `key` option. rex-ledger follows that layout and option name. No code copied. `rexboard` is a Rust binary; a local snapshot of its Lua (`~/.cache/fleet-research/rexboard-snapshot.lua`, no licence stated there) was read for style only. A `rex-projects` and a `rex-session-manager` plugin were not found on GitHub under those names (the closest are `rtuszik/sex` and `CruelAddict/resh`, session managers built on sesh) and were not read. |
+| **Rex community plugins**: `devert/rex-fzf-url` (MIT), `vanducng/rexboard` (MIT) | Conventions only | Read their READMEs: plugin root has `init.lua` exposing `setup{}`, installed under `~/.config/rex/plugins/<name>` and loaded with `require("plugins.<name>").setup({ key = ... })`, with a `key` option. rex-ledger follows that layout and option name. No code copied. `rexboard` is a Rust binary; a snapshot of its Lua (no licence stated there) was read for style only. A `rex-projects` and a `rex-session-manager` plugin were not found on GitHub under those names (the closest are `rtuszik/sex` and `CruelAddict/resh`, session managers built on sesh) and were not read. |
 | **asciinema `.cast`** | Reference for replay | Timestamped event lines are the proven replay shape; the `event` kind in the roadmap follows it. |
 
 ## Limits and risks
@@ -171,7 +171,7 @@ newest wins.
 - Snippets are per prompt: a prompt that returns before a long background job's output arrives gets a snippet of what was there.
 - `format` pulls the whole scrollback into a server-side blob each time (OBSERVED fine for ~40 KB; cost on a full 64 MiB scrollback is **unmeasured**).
 - Search reads every day file in the window on each call (30 days by default). `tests/smoke.sh` times a 40,000-record search; millions are not benchmarked. Retention (`retention_days` 365, `snippet_retention_days` 30, `max_snippets_per_day` 5000) is applied by `ledger_prune` and when the recorder starts; the recorder's bookkeeping is bounded (5000 remembered ids, 50 queued commands per pane).
-- Top-level script code ran twice in one `rex do` process in the spike (cause unknown); the recorder keeps a `done` set so a second registration is harmless. Not observed again here.
+- Top-level script code ran twice in one `rex do` process during development (cause unknown); the recorder keeps a `done` set so a second registration is harmless. Not observed again here.
 - One manual run lost a hook record for a command sent right after the recorder started; two full smoke runs and the hook variants did not reproduce it. Not explained. Candidate cause, unproven: that record was the first long line after the character-count cap bug (fixed), or a hidden-line skip.
 - A snippet is matched to a command only by prompt timing. The recorder keeps a queue per pane and marks snippets taken after other commands finished as `late`, but an empty Enter still snippets the previous command again at the next prompt; command-scoped capture is still roadmap item 1.
 - Remote hosts: a hook on an ssh host writes to that host's disk. Merging is not built.
