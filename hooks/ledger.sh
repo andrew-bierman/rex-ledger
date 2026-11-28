@@ -293,6 +293,8 @@ __rl_have=
 __rl_cmd=
 __rl_start=0
 __rl_first_prompt=1
+__rl_prompt_pwd=$PWD
+__rl_use_bash_preexec=
 # Plain bash: stay quiet until the first prompt, so commands that the rest of
 # the rc file runs after this hook are not recorded.
 __rl_in_prompt=1
@@ -305,9 +307,14 @@ __rl_precmd() {
     # Append eligible records before notifying Rex.
     __rl_record "$rc"
   elif [ -z "$__rl_first_prompt" ]; then
-    return "$rc"
+    # bash-preexec can skip Ledger's callback when history is empty.
+    # A changed directory still needs reporting, even without a command row.
+    if [ -z "$__rl_use_bash_preexec" ] || [ "$PWD" = "$__rl_prompt_pwd" ]; then
+      return "$rc"
+    fi
   fi
   __rl_first_prompt=
+  __rl_prompt_pwd=$PWD
   __rl_osc7
   return "$rc"
 }
@@ -327,6 +334,7 @@ if [ "$__RL_SHELL" = zsh ]; then
   preexec_functions=(__rl_preexec_zsh $preexec_functions)
   precmd_functions=(__rl_precmd $precmd_functions) # first, so $? is intact
 elif [ -n "${bash_preexec_imported-}${__bp_imported-}" ]; then
+  __rl_use_bash_preexec=1
   # bash-preexec (also used by Atuin and ble.sh) is already loaded: use its
   # arrays and let it deal with traps. It passes the command line as $1.
   __rl_preexec_bp() {
