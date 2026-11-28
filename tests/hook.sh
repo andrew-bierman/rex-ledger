@@ -10,7 +10,7 @@
 # copy is found), a simulated old bash, and 8 shells appending concurrently.
 #
 # NOT covered: zsh (not installed), real bash 3/4 (simulated with
-# REX_LEDGER_FAKE_BASH_MAJOR), macOS.
+# REX_LEDGER_FAKE_BASH_MAJOR).
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 BASE=$HOME/.cache/rex-ledger/hooktest-$$
@@ -22,6 +22,7 @@ FAILS=0
 ok() { echo "ok    $1"; }
 bad() { echo "FAIL  $1${2:+: $2}"; FAILS=$((FAILS + 1)); }
 check() { if eval "$2"; then ok "$1"; else bad "$1" "${3-}"; fi; }
+file_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 
 # validate_dir DIR: prints "<lines> <invalid> <longest_bytes> <invalid_utf8>".
 validate_dir() {
@@ -88,8 +89,8 @@ check "AKIA key redacted" '[[ $C != *AKIAABCDEFGHIJKLMNOP* ]]'
 check "url password redacted" '[[ $C != *pw123* ]]'
 check "--password value redacted" '[[ $C != *hunter2* ]]'
 check "mkdir -pv is not mistaken for a password" '[[ $C == *"mkdir -pv a"* ]]'
-check "data dir is mode 700" '[ "$(stat -c %a "$BASE/basic/data")" = 700 ]'
-check "day file is mode 600" '[ "$(stat -c %a "$BASE"/basic/data/commands/*.jsonl)" = 600 ]'
+check "data dir is mode 700" '[ "$(file_mode "$BASE/basic/data")" = 700 ]'
+check "day file is mode 600" '[ "$(file_mode "$BASE"/basic/data/commands/*.jsonl)" = 600 ]'
 read -r n bad _ <<<"$(validate_dir "$BASE/basic/data")"
 check "all lines parse" '[ "$bad" = 0 ]'
 

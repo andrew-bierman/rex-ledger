@@ -203,7 +203,7 @@ Untested (marked in the code too):
 - The **Enter/typing shell allow-list** beyond bash, and the redaction shapes marked untested in [docs/REDACTION.md](docs/REDACTION.md).
 - Rex versions other than preview.22, and bash versions other than 5.3.
 - Agent markers other than `AI_AGENT` and `CLAUDECODE`.
-- The old-bash refusal is tested by simulation (`REX_LEDGER_FAKE_BASH_MAJOR`), not on a real bash 3 or 4. macOS and Windows are untested.
+- The old-bash refusal is tested by simulation (`REX_LEDGER_FAKE_BASH_MAJOR`), not on a real bash 3 or 4. The hook suite passes on macOS with Bash 5.3 and uses the system Perl for single-write appends. The live Rex integration on macOS and Windows is untested.
 - The bash-preexec case in `tests/hook.sh` needs a copy of `bash-preexec.sh` (set `REX_LEDGER_BASH_PREEXEC`, default `~/.cache/rex-ledger/test/bash-preexec.sh`). It is skipped without one.
 
 ## Development

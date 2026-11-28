@@ -255,8 +255,7 @@ __rl_record() {
     printf -v day '%(%Y-%m-%d)T' $((end / 1000))
   fi
   # Build the whole line first and shrink the command until the line is under
-  # 4000 bytes (JSON escaping can double it). One printf of a line below the
-  # 4096-byte stdio buffer is one O_APPEND write(2), so shells do not interleave.
+  # 4000 bytes (JSON escaping can double it).
   cap=$__RL_MAXCMD
   while :; do
     __rl_cut "$cmd" "$cap"
@@ -273,7 +272,12 @@ __rl_record() {
   done
   file=$__RL_DIR/commands/$day.jsonl
   [ -e "$file" ] || (umask 077; : >>"$file") 2>/dev/null
-  printf '%s\n' "$line" >>"$file" 2>/dev/null
+  if [[ ${OSTYPE-} = darwin* ]]; then
+    # Bash on macOS can split a 4 KB printf into multiple writes.
+    printf '%s\n' "$line" | /usr/bin/perl -e 'local $/; my $line = <STDIN>; my $n = syswrite(STDOUT, $line); exit(!defined($n) || $n != length($line));' >>"$file" 2>/dev/null
+  else
+    printf '%s\n' "$line" >>"$file" 2>/dev/null
+  fi
 }
 
 # Rex does not add shell integration to a plain shell, so terminal.pwd_changed
