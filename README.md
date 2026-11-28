@@ -14,13 +14,15 @@ You need:
 
 - Rex with `rex` on your `PATH`. Tested on 0.1.0-preview.22 only. Later versions are expected to work but are untested.
 - bash 5.0 or later (`EPOCHREALTIME`). Tested on bash 5.3 only. zsh is untested. On older bash the hook prints one line to stderr and records nothing (tested by simulation, not on a real bash 3 or 4).
-- git. No other tools.
+- Git. The macOS Bash hook uses the system Perl for concurrent writes.
 
 1. Clone the plugin where Rex's `require` finds it:
 
    ```sh
    git clone https://github.com/andrew-bierman/rex-ledger ~/.config/rex/plugins/rex-ledger
    ```
+
+   To identify the installed version, run `git -C ~/.config/rex/plugins/rex-ledger describe --tags --always`.
 
 2. Add this to `~/.config/rex/init.lua`. Create the file if it does not exist. rex-ledger never edits it for you. `key` is optional:
 
@@ -35,7 +37,7 @@ You need:
    rex config reload
    ```
 
-   The check must print `exists: yes` and `actions: 7`. If it prints `exists: no` or `actions: 0`, Rex did not find your `init.lua`, and nothing was verified.
+   The check should print `exists: yes`. The plugin adds seven actions. Run `rex actions | grep ledger_` after reloading to confirm the running server loaded them.
 
 4. Record commands. Add this as the last line of `~/.bashrc`:
 
