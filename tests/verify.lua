@@ -3,6 +3,7 @@
 --   rex do -s SESSION -b BLOCK tests/verify.lua dir=DATA_DIR phase=NAME
 --
 -- Phases:
+--   blank    distinct command IDs and full output lines in raw snippet rows
 --   hook     the shell hook wrote the right records (needs commands sent first)
 --   actions  the ledger_* actions work against those records and the snippets
 --            the recorder wrote. rex.ui.pick is replaced by a stub that
@@ -54,7 +55,34 @@ local function one(cmd)
   return recs[1]
 end
 
-if phase == "hook" then
+if phase == "blank" then
+  local function rows(kind)
+    -- Read the whole file to avoid Rex splitting a long line in f:lines().
+    local f = assert(io.open(assert(args.snapshot) .. "." .. kind, "r"))
+    local raw = assert(f:read("*a"))
+    f:close()
+    local out = {}
+    for line in raw:gmatch("[^\n]+") do
+      out[#out + 1] = assert(rex.json.decode(line))
+    end
+    return out
+  end
+  local commands, snippets = rows("commands"), rows("snippets")
+  check("only the two real commands and their snippets were written", #commands == 2 and #snippets == 2)
+  check("the real commands have distinct IDs", commands[1] and commands[2] and commands[1].id ~= commands[2].id)
+  for i, marker in ipairs({ "A", "B" }) do
+    local cmd = commands[i]
+    check("recorded marker command " .. marker, cmd and cmd.cmd == "printf 'ledger-blank-%s\\n' " .. marker)
+    local matches, has_output = 0, false
+    for _, snip in ipairs(snippets) do
+      if cmd and snip.cmd_id == cmd.id then
+        matches = matches + 1
+        has_output = snip.text:find("\nledger-blank-" .. marker .. "\n", 1, true)
+      end
+    end
+    check("one snippet for " .. marker .. " with its full output line", matches == 1 and has_output)
+  end
+elseif phase == "hook" then
   local r = one("echo hi \"q\" \\\\ back")
   check("quotes and backslashes survive", r ~= nil)
   r = one("false")
