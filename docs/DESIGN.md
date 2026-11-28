@@ -80,13 +80,11 @@ Snippets live in their own file because they are large: search reads every
 
 A line is at most 4000 bytes: every field is cut by bytes (`LC_ALL=C`), the
 line is built in a variable, and the command is shrunk until it fits (JSON
-escaping can double it). It is written with a single `printf` to a file opened
-`O_APPEND`; below the 4096-byte stdio buffer that is one `write(2)`, so
-concurrent shells do not interleave. An earlier version cut by characters, so
-long multibyte or quote-heavy commands made lines of 12 KB that bash split into
-several writes and interleaved (reproduced by review; `tests/hook.sh` now runs 8
-shells and fails on any unparseable line). The store skips unparseable lines
-and now counts them (`skipped`).
+escaping can double it). The file is opened with `O_APPEND`. Linux Bash writes
+the bounded line with one `printf`. macOS Bash can split the same line across
+writes, so the hook uses the system Perl to issue one `syswrite` for the record.
+The hook stress test runs eight shells and checks every record for valid JSON
+and the byte cap. The store counts unparseable lines as `skipped`.
 
 ### `snippet` record (recorder)
 
