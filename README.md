@@ -175,7 +175,7 @@ Three parts. Each is useful without the next.
 2. **Recorder** (`recorder.lua`, optional): a `rex do` script that watches Rex's prompt events and stores the tail of the pane's output next to each command, redacted.
 3. **Actions** (`lua/rex_ledger/`, loaded by `setup{}`): search and act on the files.
 
-Inside a Rex pane the hook adds `REX_SESSION` and `REX_BLOCK` to each record and prints OSC 7 at each prompt, so Rex emits `terminal.pwd_changed`. The recorder treats that event as "a command just finished". A snippet taken after other commands finished is marked `late`. One whose command line was not found is marked `anchored: false`. `ledger_output` returns a `warning` for both.
+Inside a Rex pane the hook adds `REX_SESSION` and `REX_BLOCK` to each record. It sends OSC 7 at the initial prompt and after real commands, including commands that stay in the same directory or are excluded from the ledger. Rex emits `terminal.pwd_changed`, which wakes the recorder. A snippet taken after other commands finished is marked `late`. One whose command line was not found is marked `anchored: false`. `ledger_output` returns a `warning` for both.
 
 Design, data format and what was observed: [docs/DESIGN.md](docs/DESIGN.md). Its Roadmap section lists ideas that are not built. None of it ships.
 
@@ -185,7 +185,7 @@ Tested: `tests/hook.sh` runs the hook in real interactive bash 5.3 processes. It
 
 Limits you will meet:
 
-- **Output is a tail, not the command's own output.** Rex's API returns only scrollback, in byte ranges. A snippet is the last 4000 bytes at the next prompt, cut to start at the command line when that line is still in range. It ends with the new prompt line. Short commands look right. A command that printed more than the window shows only its end. An empty Enter also triggers a snippet for the previous command, so a snippet can belong to an earlier command than the one on screen.
+- **Output comes from the scrollback tail.** A snippet is the last 4000 bytes at the next prompt, cut to start at the command line when that line is still in range. It ends with the new prompt line. A command that printed more than the window shows only its end. An empty Enter leaves the ledger alone. The recorder can still process a real command's completion event after the prompt has been redrawn.
 - **Wait for the recorder to print `listening` before running commands whose output you want to capture.** The shell hook can record a command before the recorder is ready. Commands run before `listening` or while the recorder is down keep their hook records only.
 - **Human versus agent is a guess.** Rex events carry no such signal. The hook uses an explicit marker, then `AI_AGENT` or `CLAUDECODE`, else records `human` (`actor_src: default`). Text an agent sends into your pane with `rex send` looks like typing. Commands an agent runs in its own non-interactive shell never reach the hook. This was not observed with a real agent.
 - **Exit code and duration come from the shell**, not from Rex events. `exit` is `$?` of the whole command line.

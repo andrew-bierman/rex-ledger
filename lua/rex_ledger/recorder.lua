@@ -132,10 +132,9 @@ function M.run(cfg)
     end
   end
 
-  -- terminal.pwd_changed fires at every prompt when the shell reports its
-  -- directory (the hook does, with OSC 7), so it doubles as "a command just
-  -- finished". The hook writes the record before it prints OSC 7, so the
-  -- record is in the file by the time this runs.
+  -- The hook reports its directory with OSC 7 at startup and after a command
+  -- finishes, even if the directory stayed the same. It writes any command
+  -- record before reporting, so the record is ready when this handler runs.
   -- docs: automate/lua-events rex.on; reference/events "Terminal Events"
   rex.on("terminal.pwd_changed", function(ctx)
     if not ctx.block_id then return end
