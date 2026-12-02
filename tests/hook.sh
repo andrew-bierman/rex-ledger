@@ -67,9 +67,9 @@ run_shell() {
 export REX_LEDGER_DIR=$d/data
 HISTFILE=$d/hist
 unset PROMPT_COMMAND CLAUDECODE AI_AGENT REX_LEDGER_ACTOR REX_BLOCK REX_SESSION
+PS1='\$ '
 $extra
 source $ROOT/hooks/ledger.sh
-PS1='\$ '
 RC
   [ -e "$d/hist" ] || printf 'echo old1\necho old2\n' >"$d/hist"
   bash --rcfile "$d/rc.bash" -i >"$d/out" 2>&1
@@ -161,6 +161,36 @@ source $BP"
   C=$(cmds_of "$BASE/bp/data")
   check "upstream bash-preexec" '[[ $C == *via-bp* && $C == *via-bp-2* ]]' "$C"
   check "bash-preexec: hidden line not recorded, no stale history" '[[ $C != *hidden-bp* && $C != *old2* ]]' "$C"
+
+  mkdir -p "$BASE/bp-empty/destination"
+  printf '%s\n' "cd -- \"$BASE/bp-empty/destination\"" '' 'echo after-blank' 'exit' |
+    run_shell bp-empty "HISTFILE=/dev/null
+history -c
+HISTCONTROL=
+HISTIGNORE='cd *'
+PS1='bp-empty> '
+export REX_BLOCK=block:fixture REX_LEDGER_OSC7=1
+source \"$BP\""
+  if python3 -I - "$BASE/bp-empty" <<'OSC7'
+import pathlib, re, sys
+
+fixture = pathlib.Path(sys.argv[1])
+prompts = (fixture / "out").read_bytes().split(b"bp-empty> ")
+reports = [re.findall(rb"\x1b\]7;file://([^\x1b]+)\x1b\\", p) for p in prompts]
+destination = str(fixture / "destination").encode()
+assert len(prompts) == 5, reports
+assert len(reports[0]) == 1, ("initial prompt", reports)
+assert len(reports[1]) == 1 and reports[1][0].endswith(destination), ("after cd", reports)
+assert not reports[2], ("after blank", reports)
+assert reports[3] == reports[1], ("after echo", reports)
+OSC7
+  then
+    ok "bash-preexec: report first excluded cd and stay quiet on blank Enter"
+  else
+    bad "bash-preexec: report first excluded cd and stay quiet on blank Enter"
+  fi
+  C=$(cmds_of "$BASE/bp-empty/data")
+  check "bash-preexec with empty history: only echo recorded once" '[ "$C" = "echo after-blank" ]' "$C"
 else
   echo "skip  bash-preexec (no copy at $BP; set REX_LEDGER_BASH_PREEXEC)"
 fi

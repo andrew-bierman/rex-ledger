@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Smoke test against a live Rex server, in a throwaway session labelled
-# "test-rex-ledger" that is destroyed at the end. It never touches
+# Smoke test against a live Rex server, in a uniquely named throwaway session
+# that is destroyed at the end. It never touches
 # ~/.config/rex, your sessions, or the default data directory.
 #
 # What it does:
@@ -21,7 +21,7 @@ mkdir -p "$TMPDIR"
 
 # Agent shells carry REX_SESSION/REX_BLOCK for their own pane. Scrub them so
 # nothing here can reach a pane we did not create, and always pass -s.
-rx() { env -u REX_BLOCK -u REX_SESSION REX_LEDGER_DIR="$DATA" rex "$@"; }
+rx() { env -u REX_BLOCK -u REX_SESSION REX_LEDGER_DIR="$DATA" REX_LEDGER_SNIPPETS=1 rex "$@"; }
 
 SID= REC_PID=
 cleanup() {
@@ -30,6 +30,11 @@ cleanup() {
 }
 trap cleanup EXIT
 fail() { echo "SMOKE FAILED: $*" >&2; exit 1; }
+
+case ${1-} in
+  '' | --blank-enter-only) ;;
+  *) fail "usage: bash tests/smoke.sh [--blank-enter-only]" ;;
+esac
 
 echo "== hook tests (no Rex server needed)"
 bash tests/hook.sh >"$RUN/hook-tests.out" 2>&1 || { sed 's/^/   /' "$RUN/hook-tests.out"; fail "tests/hook.sh"; }
@@ -49,15 +54,28 @@ grep -q '^error' "$RUN/check2.out" && fail "rex config check (plugins layout) re
 grep -q '^actions: 7' "$RUN/check2.out" && grep -q '^bindings: 1' "$RUN/check2.out" || fail "plugins layout: expected 7 actions and 1 binding"
 
 cat >"$RUN/rc.bash" <<RC
-export REX_LEDGER_DIR=$DATA
+export REX_LEDGER_DIR="$DATA"
 export REX_LEDGER_AGENT_VARS="CLAUDECODE"
-unset CLAUDECODE AI_AGENT REX_LEDGER_ACTOR
-source $ROOT/hooks/ledger.sh
-PS1='\w \$ '
+export REX_LEDGER_IGNORE_CMDS=cd REX_LEDGER_OSC7=1
+unset CLAUDECODE AI_AGENT REX_LEDGER_ACTOR REX_LEDGER_IGNORE_DIRS HISTFILE HISTCONTROL HISTIGNORE
+set -o history
+# Distinguish the hook's initial report from the session's launch directory.
+builtin cd -- "$DATA"
+prompt_number=0
+fixture_prompt() {
+  if [ "\${fixture_restore_osc7-}" = 1 ]; then
+    REX_LEDGER_OSC7=1
+    unset fixture_restore_osc7
+  fi
+  ((prompt_number += 1))
+  PS1="ledger-smoke[\$prompt_number]\$ "
+}
+PROMPT_COMMAND=(fixture_prompt)
+source "$ROOT/hooks/ledger.sh"
 RC
 
 echo "== new throwaway session"
-rx new test-rex-ledger --json --shell none -c "$ROOT" -- bash --rcfile "$RUN/rc.bash" -i >"$RUN/session.json" || fail "rex new"
+rx new "test-rex-ledger-${RUN##*/}" --json --shell none -c "$ROOT" -- bash --rcfile "$RUN/rc.bash" -i >"$RUN/session.json" || fail "rex new"
 SID=$(sed -n 's/.*"session_id": *"\([^"]*\)".*/\1/p' "$RUN/session.json" | head -1)
 BID=$(sed -n 's/.*"\(block:[^"]*\)".*/\1/p' "$RUN/session.json" | head -1)
 [ -n "$SID" ] && [ -n "$BID" ] || fail "could not read ids from $RUN/session.json"
@@ -66,16 +84,18 @@ echo "   session $SID block $BID"
 echo "== recorder"
 rx do "$ROOT/recorder.lua" --all --for 3m >"$RUN/recorder.out" 2>&1 &
 REC_PID=$!
-sleep 1.5
+for _ in $(seq 1 50); do grep -q 'listening' "$RUN/recorder.out" && break; sleep 0.1; done
+grep -q 'listening' "$RUN/recorder.out" || fail "recorder did not start (see $RUN/recorder.out)"
 
 # count_cmd TEXT: how many recorded commands have exactly this text.
 count_cmd() { cat "$DATA"/commands/*.jsonl 2>/dev/null | grep -c "\"cmd\":\"$1\","; }
 # count_records: command lines written so far.
 count() { cat "$DATA"/commands/*.jsonl 2>/dev/null | wc -l; }
+snips() { cat "$DATA"/snippets/*.jsonl 2>/dev/null | wc -l; }
 # send CMD: type a line, wait until the hook has recorded it (or 6 s pass).
 send() {
   local before; before=$(count)
-  rx send -s "$SID" "$1"$'\r'
+  rx send -s "$SID" -b "$BID" "$1"$'\r' || fail "could not send: $1"
   for _ in $(seq 1 30); do
     [ "$(count)" -gt "$before" ] && { sleep 0.4; return 0; }
     sleep 0.2
@@ -83,7 +103,106 @@ send() {
   fail "hook did not record: $1"
 }
 
-for _ in $(seq 1 25); do rx capture -s "$SID" | grep -q '\$ *$' && break; sleep 0.2; done
+prompt() {
+  rx capture -s "$SID" -b "$BID" --trim |
+    sed '/^$/d' | tail -1 | sed -n 's/^ledger-smoke\[\([0-9][0-9]*\)\]\$ *$/\1/p'
+}
+
+wait_prompt() {
+  local expected=$1
+  for _ in $(seq 1 50); do
+    [ "$(prompt)" = "$expected" ] && return
+    sleep 0.1
+  done
+  fail "did not reach prompt $expected (scratch: $RUN)"
+}
+
+submit() {
+  local before
+  before=$(prompt)
+  [ -n "$before" ] || fail "pane is not at a numbered prompt"
+  rx send -s "$SID" -b "$BID" "$1" || fail "could not send prompt input"
+  wait_prompt "$((before + $2))"
+}
+
+expect_pwd() {
+  local reported
+  reported=$(rx block call -s "$SID" -b "$BID" pwd) || fail "could not read Rex cwd"
+  [[ $reported == *'"file://'*"$1\""* ]] || fail "Rex cwd should be $1: $reported"
+}
+
+# Snapshot every raw row, including duplicates a normal snippet lookup can hide.
+snapshot() (
+  shopt -s nullglob
+  local kind
+  for kind in commands snippets; do
+    cat /dev/null "$DATA/$kind/"*.jsonl >"$RUN/$1.$kind" || exit 1
+  done
+)
+
+unchanged_rows() {
+  sleep 0.5 # Let asynchronous recorder work reach disk before comparing.
+  snapshot after || fail "could not snapshot rows"
+  cmp -s "$RUN/$1.commands" "$RUN/after.commands" || fail "$2 changed command rows"
+  cmp -s "$RUN/$1.snippets" "$RUN/after.snippets" || fail "$2 changed snippet rows"
+}
+
+wait_snips() {
+  for _ in $(seq 1 50); do
+    [ "$(snips)" -ge "$1" ] && return
+    sleep 0.1
+  done
+  fail "timed out waiting for $1 snippets"
+}
+
+withheld_completion() {
+  local commands_before snippets_before
+  commands_before=$(count)
+  snippets_before=$(snips)
+  echo "== blank Enter after a withheld completion notification"
+  submit 'REX_LEDGER_OSC7=0; fixture_restore_osc7=1; echo ledger-withheld'$'\r' 1
+  sleep 0.5
+  [ "$(count)" -eq "$((commands_before + 1))" ] || fail "withheld command was not recorded once"
+  [ "$(snips)" -eq "$snippets_before" ] || fail "withheld command unexpectedly received a snippet"
+  snapshot withheld || fail "could not snapshot pending row"
+  submit $'\r' 1
+  unchanged_rows withheld "blank after withheld completion"
+}
+
+echo "== blank Enter and real command associations"
+wait_prompt 1
+expect_pwd "$DATA"
+snapshot initial || fail "could not snapshot startup rows"
+[ ! -s "$RUN/initial.commands" ] && [ ! -s "$RUN/initial.snippets" ] || fail "startup wrote ledger rows"
+submit $'\r' 1
+unchanged_rows initial "initial blank"
+
+submit "printf 'ledger-blank-%s\n' A"$'\r' 1
+wait_snips 1
+snapshot settled || fail "could not snapshot first marker"
+for _ in 1 2 3; do
+  submit $'\r' 1
+  unchanged_rows settled "settled blank"
+done
+
+submit "printf 'ledger-blank-%s\n' B"$'\r\r' 2
+wait_snips 2
+snapshot immediate || fail "could not snapshot second marker"
+for kind in commands snippets; do
+  head -n 1 "$RUN/immediate.$kind" | cmp -s "$RUN/settled.$kind" - ||
+    fail "second command changed the first marker's $kind"
+done
+rx do -s "$SID" -b "$BID" tests/verify.lua dir="$DATA" phase=blank snapshot="$RUN/immediate" || fail "blank phase"
+
+submit "cd -- '$RUN'"$'\r' 1
+expect_pwd "$RUN"
+unchanged_rows immediate "ignored cd"
+
+if [ "${1-}" = --blank-enter-only ]; then
+  withheld_completion
+  echo "BLANK ENTER PASSED (scratch: $RUN)"
+  exit 0
+fi
 
 echo "== sending commands"
 send 'echo hi "q" \\ back'
@@ -108,7 +227,6 @@ send 'echo forget-me'
 
 # The recorder snippets each command shortly after its prompt returns; wait
 # until every recorded command has one (up to 20 s).
-snips() { cat "$DATA"/snippets/*.jsonl 2>/dev/null | wc -l; }
 for _ in $(seq 1 100); do [ "$(snips)" -ge "$(count)" ] && break; sleep 0.2; done
 [ "$(snips)" -ge "$(count)" ] || fail "recorder wrote $(snips) snippets for $(count) commands"
 
@@ -148,6 +266,10 @@ rx do -s "$SID" -b "$BID" tests/verify.lua dir="$DATA" phase=rerun session="$SID
 
 echo "== phase: bench"
 rx do -s "$SID" -b "$BID" tests/verify.lua dir="$RUN/bench" phase=bench session="$SID" block="$BID" || fail "bench phase"
+
+# This test intentionally leaves a pending row. Run after all shared counts
+# and restart checks, and send no other commands before comparing the files.
+withheld_completion
 
 echo "== recorder log"
 sed 's/^/   /' "$RUN/recorder.out"

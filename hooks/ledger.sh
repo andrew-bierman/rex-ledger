@@ -280,16 +280,15 @@ __rl_record() {
   fi
 }
 
-# Rex does not add shell integration to a plain shell, so terminal.pwd_changed
-# only fires if the shell reports its directory. OSC 7 at every prompt is also
-# what tells the recorder "a command just finished". Only inside a Rex pane.
+# Report the initial directory and each real command completion to Rex.
+# terminal.pwd_changed also wakes the snippet recorder, even in the same cwd.
 __rl_osc7() {
   [ "${REX_LEDGER_OSC7-1}" = 0 ] && return 0
   [ -n "${REX_BLOCK-}" ] || return 0
   local p=$PWD
-  p=${p//%/%25}
+  p=${p//\%/%25}
   p=${p// /%20}
-  p=${p//#/%23}
+  p=${p//\#/%23}
   p=${p//\?/%3F}
   printf '\033]7;file://%s%s\033\\' "$__RL_HOST" "$p"
 }
@@ -297,9 +296,32 @@ __rl_osc7() {
 __rl_have=
 __rl_cmd=
 __rl_start=0
+__rl_first_prompt=1
+__rl_prompt_pwd=$PWD
+__rl_use_bash_preexec=
 # Plain bash: stay quiet until the first prompt, so commands that the rest of
 # the rc file runs after this hook are not recorded.
 __rl_in_prompt=1
+
+__rl_precmd() {
+  local rc=$?
+  __rl_in_prompt=1
+  if [ -n "$__rl_have" ]; then
+    __rl_have=
+    # Append eligible records before notifying Rex.
+    __rl_record "$rc"
+  elif [ -z "$__rl_first_prompt" ]; then
+    # bash-preexec can skip Ledger's callback when history is empty.
+    # A changed directory still needs reporting, even without a command row.
+    if [ -z "$__rl_use_bash_preexec" ] || [ "$PWD" = "$__rl_prompt_pwd" ]; then
+      return "$rc"
+    fi
+  fi
+  __rl_first_prompt=
+  __rl_prompt_pwd=$PWD
+  __rl_osc7
+  return "$rc"
+}
 
 if [ "$__RL_SHELL" = zsh ]; then
   # UNTESTED. zsh hands the command line to preexec as $1.
@@ -313,18 +335,10 @@ if [ "$__RL_SHELL" = zsh ]; then
       __rl_cmd=
     fi
   }
-  __rl_precmd_zsh() {
-    local rc=$?
-    if [ -n "$__rl_have" ]; then
-      __rl_have=
-      __rl_record "$rc"
-    fi
-    __rl_osc7
-    return "$rc"
-  }
   preexec_functions=(__rl_preexec_zsh $preexec_functions)
-  precmd_functions=(__rl_precmd_zsh $precmd_functions) # first, so $? is intact
+  precmd_functions=(__rl_precmd $precmd_functions) # first, so $? is intact
 elif [ -n "${bash_preexec_imported-}${__bp_imported-}" ]; then
+  __rl_use_bash_preexec=1
   # bash-preexec (also used by Atuin and ble.sh) is already loaded: use its
   # arrays and let it deal with traps. It passes the command line as $1.
   __rl_preexec_bp() {
@@ -340,17 +354,8 @@ elif [ -n "${bash_preexec_imported-}${__bp_imported-}" ]; then
       [[:space:]]*) [ "${REX_LEDGER_HIDDEN-0}" = 1 ] || __rl_cmd= ;;
     esac
   }
-  __rl_precmd_bp() {
-    local rc=$?
-    if [ -n "$__rl_have" ]; then
-      __rl_have=
-      __rl_record "$rc"
-    fi
-    __rl_osc7
-    return "$rc"
-  }
   preexec_functions+=(__rl_preexec_bp)
-  precmd_functions=(__rl_precmd_bp "${precmd_functions[@]}")
+  precmd_functions=(__rl_precmd "${precmd_functions[@]}")
 else
   # Plain bash: DEBUG trap = preexec, PROMPT_COMMAND = precmd.
   __rl_last_histcmd=
@@ -359,7 +364,7 @@ else
     [ -n "$__rl_in_prompt" ] && return 0
     # Only the first simple command of a line.
     [ -n "$__rl_have" ] && return 0
-    case $BASH_COMMAND in __rl_precmd_bash*) return 0 ;; esac
+    case $BASH_COMMAND in __rl_precmd) return 0 ;; esac
     __rl_have=1
     __rl_now
     __rl_start=$REPLY
@@ -382,16 +387,6 @@ else
     fi
     __rl_cmd=$h
   }
-  __rl_precmd_bash() {
-    local rc=$?
-    __rl_in_prompt=1
-    if [ -n "$__rl_have" ]; then
-      __rl_have=
-      __rl_record "$rc"
-    fi
-    __rl_osc7
-    return "$rc"
-  }
   __rl_prompt_end() {
     local rc=$?
     __rl_in_prompt=
@@ -402,8 +397,8 @@ else
   }
   trap '__rl_preexec_bash' DEBUG
   if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
-    PROMPT_COMMAND=(__rl_precmd_bash "${PROMPT_COMMAND[@]}" __rl_prompt_end)
+    PROMPT_COMMAND=(__rl_precmd "${PROMPT_COMMAND[@]}" __rl_prompt_end)
   else
-    PROMPT_COMMAND="__rl_precmd_bash;${PROMPT_COMMAND:+$PROMPT_COMMAND;}__rl_prompt_end"
+    PROMPT_COMMAND="__rl_precmd;${PROMPT_COMMAND:+$PROMPT_COMMAND;}__rl_prompt_end"
   fi
 fi
