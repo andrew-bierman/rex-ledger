@@ -181,7 +181,19 @@ Design, data format and what was observed: [docs/DESIGN.md](docs/DESIGN.md). Its
 
 ## Limitations and what is untested
 
-Tested: `tests/hook.sh` runs the hook in real interactive bash 5.3 processes. It covers plain bash with a string and with an array `PROMPT_COMMAND`, upstream bash-preexec when a copy is found, redaction, hidden history lines, byte caps, file modes, and 8 shells appending at once with every line checked as JSON. `tests/smoke.sh` also runs the recorder (including a restart), the actions and the re-run safety checks against a live server in a throwaway session, plus a 40,000-record search timing.
+Tested: `tests/hook.sh` runs the hook in real interactive bash 5.3 processes. It covers plain bash with a string and with an array `PROMPT_COMMAND`, upstream bash-preexec when a copy is found, redaction, hidden history lines, byte caps, file modes, and 8 shells appending at once with every line checked as JSON. `tests/smoke.sh` also runs the recorder (including a restart), the actions and the re-run safety checks against a disposable local Rex server, plus a 40,000-record search timing.
+
+Run `bash tests/smoke.sh --restart-only` with Rex, Python 3.9+ and Bash 5 on PATH
+to check recorder process recovery. The test starts its own Rex server with a
+private Unix socket, empty config, temporary home and restore disabled. It
+verifies existing rows survive intact, commands completed during recorder
+downtime keep their command row without a backfilled snippet, and a fresh
+command gets exactly one snippet with the correct pane and output. The Rex
+server and shell stay up while the recorder process restarts. Verified with
+Rex preview.25 (API 24) on macOS.
+
+CI runs the standalone Bash hook suite. The restart check runs locally with
+Rex on PATH.
 
 Limits you will meet:
 
@@ -190,7 +202,7 @@ Limits you will meet:
 - **Human versus agent is a guess.** Rex events carry no such signal. The hook uses an explicit marker, then `AI_AGENT` or `CLAUDECODE`, else records `human` (`actor_src: default`). Text an agent sends into your pane with `rex send` looks like typing. Commands an agent runs in its own non-interactive shell never reach the hook. This was not observed with a real agent.
 - **Exit code and duration come from the shell**, not from Rex events. `exit` is `$?` of the whole command line.
 - Records exist only for shells that sourced the hook. Remote (ssh) shells write to their own disk.
-- Needs bash 5.0 or later (`EPOCHREALTIME`). Only Linux was exercised.
+- Needs bash 5.0 or later (`EPOCHREALTIME`). The isolated restart check also ran on macOS.
 - `ledger_jump` needs the block to still exist. Closed panes give an error.
 - Search reads and sorts every day file in the window. `tests/smoke.sh` prints the time for 40,000 records. Invalid UTF-8 in a command line can make that record unreadable. Such lines are counted in `skipped` and logged.
 - One manual run lost a hook record for a command sent right after the recorder started. Two full smoke runs did not reproduce it and it is not explained. If a command is missing from the ledger, this may be why.
@@ -203,9 +215,9 @@ Untested (marked in the code too):
 - `ledger_jump` into a **different session** than the one the action runs in. Rex answered 409 for a script not attached to that session. `session.focus_block` in general is also unverified.
 - Recorder survival across a **server restart**, **client reconnect** or runs longer than a few minutes. The test only restarts the recorder process itself. `rex config reload` with this recorder is also untested.
 - The **Enter/typing shell allow-list** beyond bash, and the redaction shapes marked untested in [docs/REDACTION.md](docs/REDACTION.md).
-- Rex versions other than preview.22, and bash versions other than 5.3.
+- Rex versions other than preview.22 and preview.25, and bash versions other than 5.3.
 - Agent markers other than `AI_AGENT` and `CLAUDECODE`.
-- The old-bash refusal is tested by simulation (`REX_LEDGER_FAKE_BASH_MAJOR`), not on a real bash 3 or 4. The hook suite passes on macOS with Bash 5.3 and uses the system Perl for single-write appends. The live Rex integration on macOS and Windows is untested.
+- The old-bash refusal is tested by simulation (`REX_LEDGER_FAKE_BASH_MAJOR`), not on a real bash 3 or 4. The hook suite passes on macOS with Bash 5.3 and uses the system Perl for single-write appends. The isolated Rex smoke suite was also exercised on macOS. Windows remains untested.
 - The bash-preexec case in `tests/hook.sh` needs a copy of `bash-preexec.sh` (set `REX_LEDGER_BASH_PREEXEC`, default `~/.cache/rex-ledger/test/bash-preexec.sh`). It is skipped without one.
 
 ## Development
@@ -217,7 +229,10 @@ mise run check   # rex config check tests/config.lua
 mise run test    # hook tests, then a smoke test in a throwaway Rex session
 ```
 
-`tests/smoke.sh` creates a session labelled `test-rex-ledger`, points the hook and the recorder at a scratch directory under `~/.cache/rex-ledger/test/`, types commands, runs `tests/verify.lua` inside Rex and destroys the session. It scrubs `REX_SESSION` and `REX_BLOCK` so it cannot write into the pane you run it from. It never touches `~/.config/rex`. `bash tests/hook.sh` runs the hook tests alone.
+`tests/smoke.sh` starts a private Rex server and creates a `test-rex-ledger`
+fixture session inside it. The test runs `tests/verify.lua` against its own
+temporary Ledger store, then removes the session and stops the server.
+`bash tests/hook.sh` runs the hook tests alone.
 
 Notes from past reviews are in [docs/history/](docs/history/).
 

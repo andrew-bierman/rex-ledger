@@ -1,15 +1,14 @@
 #!/usr/bin/env bash
-# Smoke test against a live Rex server, in a uniquely named throwaway session
-# that is destroyed at the end. It never touches
-# ~/.config/rex, your sessions, or the default data directory.
-#
-# What it does:
-#   1. rex config check on tests/config.lua
-#   2. starts a bash pane with the hook, pointed at a scratch data dir
-#   3. starts the recorder (rex do recorder.lua --all)
-#   4. types commands into the pane, then runs tests/verify.lua phases
-#
-# Scratch files live under ~/.cache/rex-ledger (never /tmp).
+if [[ ${1:-} != --fixture ]]; then
+  here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+  exec python3 -I "$here/isolated-rex.py" bash "$here/smoke.sh" --fixture "$@"
+fi
+if [[ ${REX_TEST_SOCKET:-} != "$HOME/rex.sock" || ! -S "$HOME/rex.sock" ||
+      $(command -v rex) != "$HOME/bin/rex" ]]; then
+  echo "Missing isolated Rex fixture" >&2
+  exit 2
+fi
+shift
 set -u
 cd "$(dirname "$0")/.." || exit 2
 ROOT=$PWD
@@ -21,19 +20,19 @@ mkdir -p "$TMPDIR"
 
 # Agent shells carry REX_SESSION/REX_BLOCK for their own pane. Scrub them so
 # nothing here can reach a pane we did not create, and always pass -s.
-rx() { env -u REX_BLOCK -u REX_SESSION REX_LEDGER_DIR="$DATA" REX_LEDGER_SNIPPETS=1 rex "$@"; }
+rx() ( exec env -u REX_BLOCK -u REX_SESSION REX_LEDGER_DIR="$DATA" REX_LEDGER_SNIPPETS=1 rex "$@" )
 
 SID= REC_PID=
 cleanup() {
-  [ -n "$REC_PID" ] && kill "$REC_PID" 2>/dev/null
+  [ -n "$REC_PID" ] && stop_recorder || :
   [ -n "$SID" ] && rx session kill "$SID" >/dev/null 2>&1
 }
 trap cleanup EXIT
 fail() { echo "SMOKE FAILED: $*" >&2; exit 1; }
 
 case ${1-} in
-  '' | --blank-enter-only) ;;
-  *) fail "usage: bash tests/smoke.sh [--blank-enter-only]" ;;
+  '' | --blank-enter-only | --restart-only) ;;
+  *) fail "usage: bash tests/smoke.sh [--blank-enter-only|--restart-only]" ;;
 esac
 
 echo "== hook tests (no Rex server needed)"
@@ -75,17 +74,36 @@ source "$ROOT/hooks/ledger.sh"
 RC
 
 echo "== new throwaway session"
-rx new "test-rex-ledger-${RUN##*/}" --json --shell none -c "$ROOT" -- bash --rcfile "$RUN/rc.bash" -i >"$RUN/session.json" || fail "rex new"
-SID=$(sed -n 's/.*"session_id": *"\([^"]*\)".*/\1/p' "$RUN/session.json" | head -1)
-BID=$(sed -n 's/.*"\(block:[^"]*\)".*/\1/p' "$RUN/session.json" | head -1)
-[ -n "$SID" ] && [ -n "$BID" ] || fail "could not read ids from $RUN/session.json"
+rx new "test-rex-ledger-${RUN##*/}" --json --shell none -c "$ROOT" -- sleep 180 >"$RUN/session.json" || fail "rex new"
+SID=$(python3 -I -c 'import json, sys; print(json.load(sys.stdin)["session_id"])' <"$RUN/session.json") || fail "session id"
+# Current Rex supplies REX_BLOCK but omits REX_SESSION. Supply the known fixture
+# ID to exercise Ledger's explicit session filter without probing any other server.
+rx run -s "$SID" --json --shell none -c "$ROOT" -- \
+  env REX_SESSION="$SID" USER=ledger-fixture bash --rcfile "$RUN/rc.bash" -i >"$RUN/pane.json" || fail "rex run"
+BID=$(python3 -I -c 'import json, sys; print(json.load(sys.stdin)["block_ids"][0])' <"$RUN/pane.json") || fail "block id"
 echo "   session $SID block $BID"
 
+start_recorder() {
+  local log=$1
+  REX_LEDGER_DIR="$DATA" REX_LEDGER_SNIPPETS=1 rex do "$ROOT/recorder.lua" \
+    -s "$SID" --for 3m >"$log" 2>&1 &
+  REC_PID=$!
+  for _ in $(seq 1 50); do
+    grep -q 'listening' "$log" && return
+    kill -0 "$REC_PID" 2>/dev/null || break
+    sleep 0.1
+  done
+  cat "$log" >&2
+  fail "recorder did not start"
+}
+stop_recorder() {
+  kill "$REC_PID" 2>/dev/null || fail "recorder was already stopped"
+  wait "$REC_PID" 2>/dev/null
+  REC_PID=
+}
+
 echo "== recorder"
-rx do "$ROOT/recorder.lua" --all --for 3m >"$RUN/recorder.out" 2>&1 &
-REC_PID=$!
-for _ in $(seq 1 50); do grep -q 'listening' "$RUN/recorder.out" && break; sleep 0.1; done
-grep -q 'listening' "$RUN/recorder.out" || fail "recorder did not start (see $RUN/recorder.out)"
+start_recorder "$RUN/recorder.out"
 
 # count_cmd TEXT: how many recorded commands have exactly this text.
 count_cmd() { cat "$DATA"/commands/*.jsonl 2>/dev/null | grep -c "\"cmd\":\"$1\","; }
@@ -204,11 +222,30 @@ if [ "${1-}" = --blank-enter-only ]; then
   exit 0
 fi
 
+if [ "${1-}" = --restart-only ]; then
+  echo "== recorder restart with a command completed during downtime"
+  submit "echo rex-restart-before"$'\r' 1
+  wait_snips 3
+  stop_recorder
+  snapshot stopped || fail "could not snapshot stopped recorder"
+  submit "echo rex-restart-offline"$'\r' 1
+  [ "$(snips)" -eq 3 ] || fail "recorded a snippet while the recorder was stopped"
+  start_recorder "$RUN/restarted.out"
+  submit "echo rex-restart-after"$'\r' 1
+  wait_snips 4
+  stop_recorder
+  snapshot restarted || fail "could not snapshot restarted recorder"
+  python3 -I "$ROOT/tests/check-restart.py" "$RUN" "$SID" "$BID" || fail "restart row audit"
+  echo "RECORDER RESTART PASSED"
+  exit 0
+fi
+
 echo "== sending commands"
 send 'echo hi "q" \\ back'
 send 'false'
 send 'echo $?'
-send 'sleep 1; cd /var/tmp'
+mkdir -p "$RUN/next"
+send "sleep 1; cd next"
 send 'echo repeat-me'
 send 'echo repeat-me'
 send 'echo repeat-me'
@@ -235,16 +272,14 @@ for n in 1 2 3; do
 done
 
 echo "== recorder restart: commands sent after a restart still get snippets"
-kill "$REC_PID" 2>/dev/null; wait "$REC_PID" 2>/dev/null
-rx do "$ROOT/recorder.lua" --all --for 3m >>"$RUN/recorder.out" 2>&1 &
-REC_PID=$!
-sleep 1.5
+stop_recorder
+start_recorder "$RUN/restarted.out"
 send 'echo after-restart'
 for _ in $(seq 1 100); do [ "$(snips)" -ge "$(count)" ] && break; sleep 0.2; done
 [ "$(snips)" -ge "$(count)" ] || fail "after restart: $(snips) snippets for $(count) commands"
 
 echo "== phase: hook"
-rx do -s "$SID" -b "$BID" tests/verify.lua dir="$DATA" phase=hook session="$SID" block="$BID" || fail "hook phase"
+rx do -s "$SID" -b "$BID" tests/verify.lua dir="$DATA" phase=hook session="$SID" block="$BID" cwd="$RUN/next" || fail "hook phase"
 
 echo "== phase: actions"
 rx do -s "$SID" -b "$BID" tests/verify.lua dir="$DATA" phase=actions session="$SID" block="$BID" || fail "actions phase"
@@ -272,8 +307,8 @@ rx do -s "$SID" -b "$BID" tests/verify.lua dir="$RUN/bench" phase=bench session=
 withheld_completion
 
 echo "== recorder log"
-sed 's/^/   /' "$RUN/recorder.out"
-grep -q 'warn' "$RUN/recorder.out" && fail "recorder logged warnings"
+sed 's/^/   /' "$RUN/recorder.out" "$RUN/restarted.out"
+grep -q 'warn' "$RUN/recorder.out" "$RUN/restarted.out" && fail "recorder logged warnings"
 
 echo "== destroy session"
 rx session kill "$SID" >/dev/null 2>&1 && SID=
