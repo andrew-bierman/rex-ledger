@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import unquote
 
 
 def stop(process):
@@ -28,8 +29,6 @@ def interrupted(signum, _frame):
 
 def run(root, binary, fixture):
     endpoint = f"unix://{root}/rex.sock"
-    config = root / "init.lua"
-    config.write_text("-- Empty smoke configuration.\n")
     (root / "bin").mkdir()
     env = {
         "HOME": str(root),
@@ -40,9 +39,13 @@ def run(root, binary, fixture):
         "LC_ALL": "C",
     }
     for name in ("CONFIG", "CACHE", "DATA", "STATE", "RUNTIME"):
-        directory = root / name.lower()
+        directory = root / (".config" if name == "CONFIG" else name.lower())
         directory.mkdir(mode=0o700)
         env[f"XDG_{name}_HOME" if name != "RUNTIME" else "XDG_RUNTIME_DIR"] = str(directory)
+
+    config = root / ".config/rex/init.lua"
+    config.parent.mkdir()
+    config.write_text("-- Empty smoke configuration.\n")
 
     cli = [binary, "--server", endpoint, "--autostart=false", "--timeout=5s"]
     shim = root / "bin/rex"
@@ -78,8 +81,10 @@ def run(root, binary, fixture):
                     raise RuntimeError("Disposable Rex server did not start")
                 time.sleep(0.05)
             identity = json.loads(request("whoami", "--json").stdout)
-            if (identity.get("endpoint"), identity.get("pid"), identity.get("session_count"),
-                    identity.get("tailscale", {}).get("state")) != (endpoint, server.pid, 0, "disabled"):
+            scheme, _, socket_path = (identity.get("endpoint") or "").partition("://")
+            if (scheme, unquote(socket_path), identity.get("pid"), identity.get("session_count"),
+                    identity.get("tailscale", {}).get("state")) != (
+                        "unix", str(root / "rex.sock"), server.pid, 0, "disabled"):
                 raise RuntimeError(f"Unexpected Rex fixture identity: {identity}")
             print(f"Isolated Rex {identity['rex_version']} (API {identity['api_revision']})", flush=True)
             process = subprocess.Popen(
@@ -105,12 +110,38 @@ def run(root, binary, fixture):
     return status
 
 
+def fixture_directory():
+    override = os.environ.get("TMPDIR")
+    try:
+        if override == "":
+            raise ValueError("TMPDIR is empty")
+        parent = (Path(override) if override is not None else Path.home() / ".cache/rex-test")
+        parent = parent.expanduser().resolve()
+        if any(parent == tmp or tmp in parent.parents for tmp in (Path("/tmp"), Path("/tmp").resolve())):
+            raise ValueError(f"{parent} resolves under /tmp")
+        if override is None:
+            parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return tempfile.TemporaryDirectory(prefix="rex-test-", dir=parent)
+    except (OSError, RuntimeError, ValueError) as error:
+        raise SystemExit(f"Cannot create isolated Rex scratch: {error}. Set TMPDIR to a short, writable SSD directory.")
+
+
 if __name__ == "__main__":
     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(signum, interrupted)
-    rex = shutil.which("rex")
-    if rex is None:
-        raise SystemExit("Rex is required on PATH (verified with preview.25 / API 24)")
-    # A short path leaves space under Unix socket pathname limits on macOS and Linux.
-    with tempfile.TemporaryDirectory(prefix="rex-test-", dir="/tmp") as tmp:
-        raise SystemExit(run(Path(tmp), os.path.abspath(rex), sys.argv[1:]))
+    with fixture_directory() as scratch:
+        root = Path(scratch)
+        socket_bytes = len(os.fsencode(root / "rex.sock"))
+        # sun_path also needs a NUL terminator (108 bytes on Linux, 104 on macOS).
+        limit = 107 if sys.platform.startswith("linux") else 103
+        if socket_bytes > limit:
+            raise SystemExit(
+                f"Rex socket path is too long ({socket_bytes} bytes; limit {limit}). Set a shorter TMPDIR."
+            )
+        rex = shutil.which("rex")
+        if rex is None:
+            raise SystemExit(
+                "Rex with 'rex server run --no-fs' is required on PATH "
+                "(verified with 1.0.2-preview.1 / API 37)"
+            )
+        raise SystemExit(run(root, os.path.abspath(rex), sys.argv[1:]))

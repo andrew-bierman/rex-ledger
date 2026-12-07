@@ -13,7 +13,7 @@ set -u
 cd "$(dirname "$0")/.." || exit 2
 ROOT=$PWD
 RUN=$HOME/.cache/rex-ledger/test/run-$(date +%s)-$$
-DATA=$RUN/data
+DATA=$XDG_DATA_HOME/rex-ledger
 mkdir -p "$RUN" "$DATA" || exit 2
 export TMPDIR=$HOME/.cache/rex-ledger/tmp
 mkdir -p "$TMPDIR"
@@ -40,52 +40,60 @@ bash tests/hook.sh >"$RUN/hook-tests.out" 2>&1 || { sed 's/^/   /' "$RUN/hook-te
 tail -1 "$RUN/hook-tests.out" | sed 's/^/   /'
 
 echo "== rex config check"
-rx config check tests/config.lua | tee "$RUN/check.out" | sed 's/^/   /'
-grep -q '^error' "$RUN/check.out" && fail "rex config check reported errors"
+rx config check tests/config.lua >"$RUN/check.out" || { cat "$RUN/check.out"; fail "rex config check"; }
+sed 's/^/   /' "$RUN/check.out"
 grep -q '^actions: 7' "$RUN/check.out" || fail "expected 7 actions"
 
-echo "== rex config check via require(\"plugins.rex-ledger\") (the README install layout)"
-mkdir -p "$RUN/cfg/plugins"
-ln -s "$ROOT" "$RUN/cfg/plugins/rex-ledger"
-echo 'require("plugins.rex-ledger").setup({ key = "ctrl+alt+h" })' >"$RUN/cfg/init.lua"
-rx config check "$RUN/cfg/init.lua" | tee "$RUN/check2.out" | sed 's/^/   /'
-grep -q '^error' "$RUN/check2.out" && fail "rex config check (plugins layout) reported errors"
-grep -q '^actions: 7' "$RUN/check2.out" && grep -q '^bindings: 1' "$RUN/check2.out" || fail "plugins layout: expected 7 actions and 1 binding"
+echo "== README install layout: check, reload and list registered actions"
+CONFIG=$XDG_CONFIG_HOME/rex
+PLUGIN=$CONFIG/plugins/rex-ledger
+mkdir -p "$CONFIG/plugins" && ln -s "$ROOT" "$PLUGIN" || fail "install fixture plugin"
+echo 'require("plugins.rex-ledger").setup({ key = "ctrl+alt+h" })' >"$CONFIG/init.lua"
+rx config check >"$RUN/install-check.out" || { cat "$RUN/install-check.out"; fail "check installed config"; }
+sed 's/^/   /' "$RUN/install-check.out"
+grep -qx 'exists: yes' "$RUN/install-check.out" && grep -qx 'actions: 7' "$RUN/install-check.out" &&
+  grep -qx 'bindings: 1' "$RUN/install-check.out" || fail "installed config: expected 7 actions and 1 binding"
+rx config reload || fail "reload installed config"
+rx actions >"$RUN/actions.out" || fail "list installed actions"
+installed=$(awk '$1 ~ /^ledger_/ {print $1}' "$RUN/actions.out" | LC_ALL=C sort)
+expected=$'ledger_forget\nledger_jump\nledger_list\nledger_output\nledger_prune\nledger_rerun\nledger_search'
+[ "$installed" = "$expected" ] || fail "unexpected registered Ledger actions: $installed"
+printf '%s\n' "$installed"
 
-cat >"$RUN/rc.bash" <<RC
-export REX_LEDGER_DIR="$DATA"
+cat >"$RUN/rc.bash" <<'RC'
 export REX_LEDGER_AGENT_VARS="CLAUDECODE"
 export REX_LEDGER_IGNORE_CMDS=cd REX_LEDGER_OSC7=1
 unset CLAUDECODE AI_AGENT REX_LEDGER_ACTOR REX_LEDGER_IGNORE_DIRS HISTFILE HISTCONTROL HISTIGNORE
 set -o history
 # Distinguish the hook's initial report from the session's launch directory.
-builtin cd -- "$DATA"
+builtin cd -- "$REX_LEDGER_DIR"
 prompt_number=0
 fixture_prompt() {
-  if [ "\${fixture_restore_osc7-}" = 1 ]; then
+  if [ "${fixture_restore_osc7-}" = 1 ]; then
     REX_LEDGER_OSC7=1
     unset fixture_restore_osc7
   fi
   ((prompt_number += 1))
-  PS1="ledger-smoke[\$prompt_number]\$ "
+  PS1="ledger-smoke[$prompt_number]\$ "
 }
 PROMPT_COMMAND=(fixture_prompt)
-source "$ROOT/hooks/ledger.sh"
+source "$LEDGER_FIXTURE_PLUGIN/hooks/ledger.sh"
 RC
 
-echo "== new throwaway session"
+echo "== new throwaway session (Bash $BASH_VERSION)"
 rx new "test-rex-ledger-${RUN##*/}" --json --shell none -c "$ROOT" -- sleep 180 >"$RUN/session.json" || fail "rex new"
 SID=$(python3 -I -c 'import json, sys; print(json.load(sys.stdin)["session_id"])' <"$RUN/session.json") || fail "session id"
 # Current Rex supplies REX_BLOCK but omits REX_SESSION. Supply the known fixture
 # ID to exercise Ledger's explicit session filter without probing any other server.
 rx run -s "$SID" --json --shell none -c "$ROOT" -- \
-  env REX_SESSION="$SID" USER=ledger-fixture bash --rcfile "$RUN/rc.bash" -i >"$RUN/pane.json" || fail "rex run"
+  env REX_SESSION="$SID" USER=ledger-fixture REX_LEDGER_DIR="$DATA" LEDGER_FIXTURE_PLUGIN="$PLUGIN" \
+  bash --rcfile "$RUN/rc.bash" -i >"$RUN/pane.json" || fail "rex run"
 BID=$(python3 -I -c 'import json, sys; print(json.load(sys.stdin)["block_ids"][0])' <"$RUN/pane.json") || fail "block id"
 echo "   session $SID block $BID"
 
 start_recorder() {
   local log=$1
-  REX_LEDGER_DIR="$DATA" REX_LEDGER_SNIPPETS=1 rex do "$ROOT/recorder.lua" \
+  REX_LEDGER_DIR="$DATA" REX_LEDGER_SNIPPETS=1 rex do "$PLUGIN/recorder.lua" \
     -s "$SID" --for 3m >"$log" 2>&1 &
   REC_PID=$!
   for _ in $(seq 1 50); do
@@ -146,7 +154,14 @@ submit() {
 expect_pwd() {
   local reported
   reported=$(rx block call -s "$SID" -b "$BID" pwd) || fail "could not read Rex cwd"
-  [[ $reported == *'"file://'*"$1\""* ]] || fail "Rex cwd should be $1: $reported"
+  python3 -I -c '
+import json
+import sys
+from urllib.parse import unquote, urlsplit
+
+uri = urlsplit(json.load(sys.stdin)["pwd"])
+sys.exit(uri.scheme != "file" or unquote(uri.path) != sys.argv[1])
+  ' "$1" <<<"$reported" || fail "Rex cwd should be $1: $reported"
 }
 
 # Snapshot every raw row, including duplicates a normal snippet lookup can hide.
@@ -212,7 +227,8 @@ for kind in commands snippets; do
 done
 rx do -s "$SID" -b "$BID" tests/verify.lua dir="$DATA" phase=blank snapshot="$RUN/immediate" || fail "blank phase"
 
-submit "cd -- '$RUN'"$'\r' 1
+printf -v cd_command 'cd -- %q' "$RUN"
+submit "$cd_command"$'\r' 1
 expect_pwd "$RUN"
 unchanged_rows immediate "ignored cd"
 
@@ -239,6 +255,41 @@ if [ "${1-}" = --restart-only ]; then
   echo "RECORDER RESTART PASSED"
   exit 0
 fi
+
+echo "== first snippet through installed actions"
+MARKER=ledger-snippet-check
+MARKER_COMMAND="printf '%s\\n' $MARKER"
+send "$MARKER_COMMAND"
+wait_snips "$(count)"
+rx do -s "$SID" -b "$BID" ledger_list "query=$MARKER" --json >"$RUN/first-list.json" ||
+  fail "find first command"
+FIRST_ID=$(python3 -I - "$MARKER_COMMAND" "$SID" "$BID" "$RUN/first-list.json" <<'PYTHON'
+import json
+import sys
+
+command, session, block, path = sys.argv[1:]
+with open(path) as source:
+    results = json.load(source)
+matches = [row["id"] for row in results["entries"]
+           if (row["cmd"], row["session"], row["block"]) == (command, session, block)]
+if len(matches) != 1 or not matches[0]:
+    raise SystemExit("Expected one exact marker command from the fresh Bash pane")
+print(matches[0])
+PYTHON
+) || fail "identify first command"
+rx do -s "$SID" -b "$BID" ledger_output "id=$FIRST_ID" --json >"$RUN/first-output.json" ||
+  fail "retrieve first snippet"
+python3 -I - "$FIRST_ID" "$MARKER" "$RUN/first-output.json" <<'PYTHON' || fail "verify first snippet"
+import json
+import sys
+
+command_id, marker, path = sys.argv[1:]
+with open(path) as source:
+    output = json.load(source)
+if output["id"] != command_id or marker not in output["text"].splitlines():
+    raise SystemExit("Expected the same command ID and a complete marker output line")
+print(f"First snippet {command_id}: exact output line {marker}")
+PYTHON
 
 echo "== sending commands"
 send 'echo hi "q" \\ back'
@@ -282,7 +333,8 @@ echo "== phase: hook"
 rx do -s "$SID" -b "$BID" tests/verify.lua dir="$DATA" phase=hook session="$SID" block="$BID" cwd="$RUN/next" || fail "hook phase"
 
 echo "== phase: actions"
-rx do -s "$SID" -b "$BID" tests/verify.lua dir="$DATA" phase=actions session="$SID" block="$BID" || fail "actions phase"
+rx do -s "$SID" -b "$BID" tests/verify.lua dir="$DATA" phase=actions session="$SID" block="$BID" first_id="$FIRST_ID" ||
+  fail "actions phase"
 
 echo "== re-run safety: typed without Enter, refused while busy, Enter only after a confirmation"
 sleep 2
@@ -311,5 +363,7 @@ sed 's/^/   /' "$RUN/recorder.out" "$RUN/restarted.out"
 grep -q 'warn' "$RUN/recorder.out" "$RUN/restarted.out" && fail "recorder logged warnings"
 
 echo "== destroy session"
-rx session kill "$SID" >/dev/null 2>&1 && SID=
+stop_recorder
+rx session kill "$SID" >/dev/null 2>&1 || fail "destroy session"
+SID=
 echo "SMOKE PASSED (scratch: $RUN)"
