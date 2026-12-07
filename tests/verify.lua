@@ -112,6 +112,15 @@ elseif phase == "hook" then
   check("unique collapses repeats", #store.search(cfg, { query = "repeat-me", unique = true }) == 1)
   check("non-unique keeps repeats", #store.search(cfg, { query = "repeat-me" }) == 3)
 elseif phase == "actions" then
+  local marker = "ledger-snippet-check"
+  local first = rex.invoke("ledger_list", { query = marker })
+  local entry = first and first.count == 1 and first.entries[1]
+  check("ledger_list returns the first command from the installed action proof",
+    entry and entry.cmd == "printf '%s\\n' " .. marker and entry.id == args.first_id)
+  local snippet = entry and rex.invoke("ledger_output", { id = entry.id })
+  check("ledger_output links the first command ID to a complete marker line",
+    snippet and snippet.id == entry.id and ("\n" .. snippet.text .. "\n"):find("\n" .. marker .. "\n", 1, true))
+
   local rec = one("echo marker-output-line; seq 1 5")
   local list = rex.invoke("ledger_list", { query = "marker-output-line" })
   check("ledger_list returns the entry", list and list.count == 1 and list.entries[1].id == rec.id)
@@ -233,14 +242,14 @@ elseif phase == "actions" then
   -- ledger_search with rex.ui.pick stubbed: no prompt reaches a client.
   local picks = {}
   local real_pick = rex.ui.pick
-  local answers = { rec.id, "output" }
+  local answers = { args.first_id, "output" }
   rex.ui.pick = function(opts)
     picks[#picks + 1] = opts
     return table.remove(answers, 1)
   end
-  local sres, serr = rex.invoke("ledger_search", { query = "marker-output-line" })
+  local sres, serr = rex.invoke("ledger_search", { query = marker })
   rex.ui.pick = real_pick
-  check("search showed a pick with the match", picks[1] and #picks[1].items == 1 and picks[1].items[1].id == rec.id, serr)
+  check("search showed a pick with the match", picks[1] and #picks[1].items == 1 and picks[1].items[1].id == args.first_id, serr)
   check("pick item has title/subtitle/detail/icon", picks[1] and picks[1].items[1].title and picks[1].items[1].subtitle
     and picks[1].items[1].detail and picks[1].items[1].icon)
   check("pick items are within the 2000 limit", picks[1] and #picks[1].items <= 2000)

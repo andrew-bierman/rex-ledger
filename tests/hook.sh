@@ -63,14 +63,15 @@ PY
 run_shell() {
   local name=$1 extra=${2-} d=$BASE/$1
   mkdir -p "$d"
-  cat >"$d/rc.bash" <<RC
-export REX_LEDGER_DIR=$d/data
-HISTFILE=$d/hist
+  {
+    printf 'export REX_LEDGER_DIR=%q\nHISTFILE=%q\n' "$d/data" "$d/hist"
+    cat <<RC
 unset PROMPT_COMMAND CLAUDECODE AI_AGENT REX_LEDGER_ACTOR REX_BLOCK REX_SESSION
 PS1='\$ '
 $extra
-source $ROOT/hooks/ledger.sh
 RC
+    printf 'source %q\n' "$ROOT/hooks/ledger.sh"
+  } >"$d/rc.bash"
   [ -e "$d/hist" ] || printf 'echo old1\necho old2\n' >"$d/hist"
   bash --rcfile "$d/rc.bash" -i >"$d/out" 2>&1
 }
@@ -138,7 +139,7 @@ for s in 1 2 3 4 5 6 7 8; do
   (
     for i in $(seq 1 15); do printf 'echo %s-%s %s\n' "$s" "$i" "$LONG"; done
     echo exit
-  ) | REX_LEDGER_DIR=$BASE/conc/data bash --rcfile <(printf 'unset PROMPT_COMMAND\nHISTFILE=/dev/null\nsource %s/hooks/ledger.sh\nPS1=\n' "$ROOT") -i >/dev/null 2>&1 &
+  ) | REX_LEDGER_DIR=$BASE/conc/data bash --rcfile <(printf 'unset PROMPT_COMMAND\nHISTFILE=/dev/null\nsource %q\nPS1=\n' "$ROOT/hooks/ledger.sh") -i >/dev/null 2>&1 &
   pids+=($!)
 done
 wait "${pids[@]}"
