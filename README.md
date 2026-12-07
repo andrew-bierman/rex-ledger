@@ -4,6 +4,8 @@ A searchable history of every command you run in your [Rex](https://www.superlog
 
 Status: preview. Tested on Linux with Rex 1.0.2-preview.1 and Bash 5.3. Read [Limitations](#limitations-and-what-is-untested) and [Secrets and privacy](#secrets-and-privacy) before relying on it.
 
+See the [go-live roadmap](docs/ROADMAP.md) for launch status and evidence.
+
 ## Why
 
 Shell history forgets where a command ran, which Rex pane ran it, whether it failed and who ran it, you or an agent. rex-ledger records that for each command. You search it from the Rex palette.
