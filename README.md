@@ -2,7 +2,7 @@
 
 A searchable history of every command you run in your [Rex](https://www.superlogical.com/rex) panes, with actions to re-run a command, jump to its pane or read its output.
 
-Status: preview. Tested on Linux with Rex 0.1.0-preview.22 and bash 5.3. Read [Limitations](#limitations-and-what-is-untested) and [Secrets and privacy](#secrets-and-privacy) before relying on it.
+Status: preview. Tested on Linux with Rex 1.0.2-preview.1 and Bash 5.3. Read [Limitations](#limitations-and-what-is-untested) and [Secrets and privacy](#secrets-and-privacy) before relying on it.
 
 ## Why
 
@@ -12,7 +12,7 @@ Shell history forgets where a command ran, which Rex pane ran it, whether it fai
 
 You need:
 
-- Rex with `rex` on your `PATH`. Tested on 0.1.0-preview.22 only. Later versions are expected to work but are untested.
+- Rex with `rex` on your `PATH`. The isolated smoke check uses a Rex version with `rex server run --no-fs`.
 - bash 5.0 or later (`EPOCHREALTIME`). Tested on bash 5.3 only. zsh is untested. On older bash the hook prints one line to stderr and records nothing (tested by simulation, not on a real bash 3 or 4).
 - Git. The macOS Bash hook uses the system Perl for concurrent writes.
 
@@ -53,54 +53,67 @@ You need:
    rex do ~/.config/rex/plugins/rex-ledger/recorder.lua --all
    ```
 
-   Without it everything works except `ledger_output`.
+   The shell hook records commands on its own. Output snippets require the recorder.
 
-## Quick start
+## Record and find your first snippet
 
-To try the actions without editing any config, run this from the clone. It loads the plugin from `tests/config.lua`:
-
-```sh
-cd ~/.config/rex/plugins/rex-ledger
-rex do tests/config.lua --action ledger_list failed=true --json
-```
-
-It returns `"count": 0` until the hook (install step 4) has recorded a command.
-
-With the install done, in a new Rex pane:
+After installing, start the recorder and wait for its log to say `listening`.
+Open a fresh interactive Bash pane in Rex and run this synthetic command:
 
 ```sh
-ls /does-not-exist
-cat ~/.local/share/rex-ledger/commands/$(date +%F).jsonl | tail -n 1
-rex do ledger_list failed=true limit=5 --json
+printf '%s\n' ledger-snippet-check
 ```
 
-Or press `ctrl+alt+h` (or open the palette, category "Ledger") and run `ledger_search`.
+Open the Rex palette and run `ledger_search` in the **Ledger** category. If
+you installed the example key binding, you can also press `ctrl+alt+h`. Find
+the `printf` command, select it, and choose **Show recorded output**. The pager
+should contain a complete line that reads `ledger-snippet-check`.
 
-Real output from a throwaway session (home path, directory, host and user replaced, ids shortened, some fields trimmed; the actor is `agent` because the shell ran inside an agent session):
+For the CLI equivalent, find the exact `printf` command in the first response
+and use its `id` in the second command:
 
-```text
-$ rex do ledger_list failed=true limit=3 --json
-{
-  "count": 1,
-  "entries": [
-    {
-      "actor": "agent",
-      "actor_src": "env:AI_AGENT",
-      "block": "block:01a2...",
-      "cmd": "ls /does-not-exist",
-      "cwd": "~/src/demo",
-      "dur_ms": 3,
-      "exit": 2,
-      "host": "myhost",
-      "id": "myhost.3167031.1795571547650",
-      "session": "session:01a2...",
-      "ts": 1795571547650,
-      "user": "alice"
-    }
-  ],
-  "skipped": 0
-}
+```sh
+rex do ledger_list query=ledger-snippet-check --json
+rex do ledger_output id=COMMAND_ID --json
 ```
+
+The second response should have the same `id` and contain the marker on its
+own line in `text`.
+
+- **No command in the search results.** Check that the pane is an interactive
+  Bash shell that sourced the hook from step 4. Check that shell history keeps
+  the command, that the command and working directory are eligible under your
+  ignore settings, and that the hook and actions use the same data directory.
+- **Command found, but no snippet.** Check that the recorder is listening for
+  this session, that it uses the same data directory, and that snippets and
+  OSC 7 reporting are enabled. Run a fresh marker once the recorder is ready.
+
+### Check the install in isolation
+
+Run this from the clone with Rex, Bash 5 and Python 3.9+ on `PATH`:
+
+```sh
+bash tests/smoke.sh
+```
+
+The fixture checks and reloads the README config on its own Rex server and
+confirms all seven actions are registered. It runs the marker in a fresh
+interactive Bash pane, finds its ID with `ledger_list` and verifies the exact
+output line with `ledger_output`. The automated search test uses a stubbed
+picker to exercise the output choice. The fixture prints the synthetic command
+ID and verifies an empty session list and a refused connection after shutdown.
+
+With `TMPDIR` unset, the fixture creates its private home and socket under
+`~/.cache/rex-test`. To use another SSD directory, create it first and pass it
+as `TMPDIR`:
+
+```sh
+mkdir -p "$HOME/.cache/rex-test"
+TMPDIR="$HOME/.cache/rex-test" bash tests/smoke.sh
+```
+
+Use a short path so the Unix socket fits. The fixture rejects directories that
+resolve under `/tmp`.
 
 ## Actions
 
@@ -185,7 +198,7 @@ Tested: `tests/hook.sh` runs the hook in real interactive bash 5.3 processes. It
 
 Run `bash tests/smoke.sh --restart-only` with Rex, Python 3.9+ and Bash 5 on PATH
 to check recorder process recovery. The test starts its own Rex server with a
-private Unix socket, empty config, temporary home and restore disabled. It
+private Unix socket, disposable config and home, and restore disabled. It
 verifies existing rows survive intact, commands completed during recorder
 downtime keep their command row without a backfilled snippet, and a fresh
 command gets exactly one snippet with the correct pane and output. The Rex
