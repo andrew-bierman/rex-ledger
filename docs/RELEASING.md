@@ -6,9 +6,10 @@ Rex Ledger currently ships as a source-installed Rex plugin. Install it from the
 
 The publisher prepares the private PR with the verified onboarding change, roadmap and runbook. Include any further fix the [launch queue](ROADMAP.md#launch-order) identifies as required.
 
-1. Run the following from the candidate checkout with a disposable SSD-backed test home and Rex, Bash 5 and Python 3.9+ available. The workflow runs the syntax and hook commands. The isolated Rex checks run locally.
+1. Run the following from the candidate checkout with a disposable SSD-backed test home, Bash 5 and Python 3.9+. Put a Rex build that supports `rex server run --no-fs` on `PATH`. Full smoke passed on Linux with Rex 1.0.2-preview.1 (API 37). The workflow runs the syntax and hook commands. The isolated Rex checks run locally.
 
    ```sh
+   rex server run --no-fs --help
    bash -n hooks/ledger.sh
    bash -n tests/smoke.sh
    bash tests/hook.sh
@@ -31,9 +32,9 @@ The publisher prepares the private PR with the verified onboarding change, roadm
 
 The release owner in `rxl-aqlu` confirms the distribution ref after the required merges. For source installs, resolve the merged `main` revision and have Andrew confirm the exact commit to distribute. Check CI on that merged revision, then use a fresh checkout of the confirmed SHA for the tests above. Record the current and previous verified install SHAs in the rig.
 
-1. In a disposable Rex config, check out the confirmed commit in the plugin directory and configure it as in the [README](../README.md#install). Use the private fixture endpoint. Verify `rex config check`, `rex config reload` and all seven Ledger actions.
-2. Start a fresh interactive Bash pane and its recorder. Use the same data directory for the actions, hook and recorder. After `listening`, run the [first-snippet marker](../README.md#record-and-find-your-first-snippet). Require the same ID from `ledger_list` and `ledger_output` and a complete output line of `ledger-snippet-check`.
-3. Record the Rex and Bash versions, passing full and restart smoke, the marker assertion and the fixture teardown. Teardown should leave zero sessions and refuse CLI connections on the stopped socket. Keep host details, paths and raw recorder data in the private rig. If an isolated Rex client is available, record the real palette result with the output ID.
+1. From the fresh checkout, record `git rev-parse HEAD`. Run the preflight commands in step 1, including full, restart-only and blank-Enter smoke.
+2. Record the Rex build, API revision, Bash version and result printed by the smoke runs. Full smoke installs the plugin in the disposable config, checks and reloads it, verifies all seven actions and retrieves the first snippet. Record the shared command ID from `ledger_list` and `ledger_output` and the exact output line `ledger-snippet-check`. Record that each run leaves zero sessions and that the stopped socket refuses CLI connections. Keep host details, paths and raw recorder data in the private rig.
+3. If an approved isolated Rex client is available, use the [first-snippet palette flow](../README.md#record-and-find-your-first-snippet) there and record the result and command ID.
 
 Once Andrew confirms the source revision, users with an existing plugin clone can fetch it and check out the approved SHA. Replace `VERIFIED_SHA` with the recorded release SHA.
 
