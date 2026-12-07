@@ -92,9 +92,12 @@ own line in `text`.
 
 ### Check the install in isolation
 
-Run this from the clone with Rex, Bash 5 and Python 3.9+ on `PATH`:
+Run this from the clone with Bash 5, Python 3.9+ and a Rex build that supports
+`rex server run --no-fs` on `PATH`. Full smoke passed on Linux with Rex
+1.0.2-preview.1 (API 37).
 
 ```sh
+rex server run --no-fs --help
 bash tests/smoke.sh
 ```
 
@@ -230,7 +233,7 @@ Untested (marked in the code too):
 - `ledger_jump` into a **different session** than the one the action runs in. Rex answered 409 for a script not attached to that session. `session.focus_block` in general is also unverified.
 - Recorder survival across a **server restart**, **client reconnect** or runs longer than a few minutes. The test only restarts the recorder process itself. `rex config reload` with this recorder is also untested.
 - The **Enter/typing shell allow-list** beyond bash, and the redaction shapes marked untested in [docs/REDACTION.md](docs/REDACTION.md).
-- Rex versions other than preview.22 and preview.25, and bash versions other than 5.3.
+- Coverage spans Rex 0.1.0-preview.22 (API 19), the isolated restart check on preview.25 (API 24), and full isolated smoke on 1.0.2-preview.1 (API 37). The isolated smoke launcher requires `--no-fs`, which preview.22 rejects. Bash coverage is limited to 5.3.
 - Agent markers other than `AI_AGENT` and `CLAUDECODE`.
 - The old-bash refusal is tested by simulation (`REX_LEDGER_FAKE_BASH_MAJOR`), not on a real bash 3 or 4. The hook suite passes on macOS with Bash 5.3 and uses the system Perl for single-write appends. The isolated Rex smoke suite was also exercised on macOS. Windows remains untested.
 - The bash-preexec case in `tests/hook.sh` needs a copy of `bash-preexec.sh` (set `REX_LEDGER_BASH_PREEXEC`, default `~/.cache/rex-ledger/test/bash-preexec.sh`). It is skipped without one.

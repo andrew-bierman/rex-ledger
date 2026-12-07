@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.parse import unquote
 
 
 def stop(process):
@@ -80,8 +81,10 @@ def run(root, binary, fixture):
                     raise RuntimeError("Disposable Rex server did not start")
                 time.sleep(0.05)
             identity = json.loads(request("whoami", "--json").stdout)
-            if (identity.get("endpoint"), identity.get("pid"), identity.get("session_count"),
-                    identity.get("tailscale", {}).get("state")) != (endpoint, server.pid, 0, "disabled"):
+            scheme, _, socket_path = (identity.get("endpoint") or "").partition("://")
+            if (scheme, unquote(socket_path), identity.get("pid"), identity.get("session_count"),
+                    identity.get("tailscale", {}).get("state")) != (
+                        "unix", str(root / "rex.sock"), server.pid, 0, "disabled"):
                 raise RuntimeError(f"Unexpected Rex fixture identity: {identity}")
             print(f"Isolated Rex {identity['rex_version']} (API {identity['api_revision']})", flush=True)
             process = subprocess.Popen(
@@ -137,5 +140,8 @@ if __name__ == "__main__":
             )
         rex = shutil.which("rex")
         if rex is None:
-            raise SystemExit("Rex is required on PATH (verified with preview.25 / API 24)")
+            raise SystemExit(
+                "Rex with 'rex server run --no-fs' is required on PATH "
+                "(verified with 1.0.2-preview.1 / API 37)"
+            )
         raise SystemExit(run(root, os.path.abspath(rex), sys.argv[1:]))

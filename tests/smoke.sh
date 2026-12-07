@@ -60,25 +60,24 @@ expected=$'ledger_forget\nledger_jump\nledger_list\nledger_output\nledger_prune\
 [ "$installed" = "$expected" ] || fail "unexpected registered Ledger actions: $installed"
 printf '%s\n' "$installed"
 
-cat >"$RUN/rc.bash" <<RC
-export REX_LEDGER_DIR="$DATA"
+cat >"$RUN/rc.bash" <<'RC'
 export REX_LEDGER_AGENT_VARS="CLAUDECODE"
 export REX_LEDGER_IGNORE_CMDS=cd REX_LEDGER_OSC7=1
 unset CLAUDECODE AI_AGENT REX_LEDGER_ACTOR REX_LEDGER_IGNORE_DIRS HISTFILE HISTCONTROL HISTIGNORE
 set -o history
 # Distinguish the hook's initial report from the session's launch directory.
-builtin cd -- "$DATA"
+builtin cd -- "$REX_LEDGER_DIR"
 prompt_number=0
 fixture_prompt() {
-  if [ "\${fixture_restore_osc7-}" = 1 ]; then
+  if [ "${fixture_restore_osc7-}" = 1 ]; then
     REX_LEDGER_OSC7=1
     unset fixture_restore_osc7
   fi
   ((prompt_number += 1))
-  PS1="ledger-smoke[\$prompt_number]\$ "
+  PS1="ledger-smoke[$prompt_number]\$ "
 }
 PROMPT_COMMAND=(fixture_prompt)
-source "$PLUGIN/hooks/ledger.sh"
+source "$LEDGER_FIXTURE_PLUGIN/hooks/ledger.sh"
 RC
 
 echo "== new throwaway session (Bash $BASH_VERSION)"
@@ -87,7 +86,8 @@ SID=$(python3 -I -c 'import json, sys; print(json.load(sys.stdin)["session_id"])
 # Current Rex supplies REX_BLOCK but omits REX_SESSION. Supply the known fixture
 # ID to exercise Ledger's explicit session filter without probing any other server.
 rx run -s "$SID" --json --shell none -c "$ROOT" -- \
-  env REX_SESSION="$SID" USER=ledger-fixture bash --rcfile "$RUN/rc.bash" -i >"$RUN/pane.json" || fail "rex run"
+  env REX_SESSION="$SID" USER=ledger-fixture REX_LEDGER_DIR="$DATA" LEDGER_FIXTURE_PLUGIN="$PLUGIN" \
+  bash --rcfile "$RUN/rc.bash" -i >"$RUN/pane.json" || fail "rex run"
 BID=$(python3 -I -c 'import json, sys; print(json.load(sys.stdin)["block_ids"][0])' <"$RUN/pane.json") || fail "block id"
 echo "   session $SID block $BID"
 
@@ -154,7 +154,14 @@ submit() {
 expect_pwd() {
   local reported
   reported=$(rx block call -s "$SID" -b "$BID" pwd) || fail "could not read Rex cwd"
-  [[ $reported == *'"file://'*"$1\""* ]] || fail "Rex cwd should be $1: $reported"
+  python3 -I -c '
+import json
+import sys
+from urllib.parse import unquote, urlsplit
+
+uri = urlsplit(json.load(sys.stdin)["pwd"])
+sys.exit(uri.scheme != "file" or unquote(uri.path) != sys.argv[1])
+  ' "$1" <<<"$reported" || fail "Rex cwd should be $1: $reported"
 }
 
 # Snapshot every raw row, including duplicates a normal snippet lookup can hide.
@@ -220,7 +227,8 @@ for kind in commands snippets; do
 done
 rx do -s "$SID" -b "$BID" tests/verify.lua dir="$DATA" phase=blank snapshot="$RUN/immediate" || fail "blank phase"
 
-submit "cd -- '$RUN'"$'\r' 1
+printf -v cd_command 'cd -- %q' "$RUN"
+submit "$cd_command"$'\r' 1
 expect_pwd "$RUN"
 unchanged_rows immediate "ignored cd"
 
@@ -355,5 +363,7 @@ sed 's/^/   /' "$RUN/recorder.out" "$RUN/restarted.out"
 grep -q 'warn' "$RUN/recorder.out" "$RUN/restarted.out" && fail "recorder logged warnings"
 
 echo "== destroy session"
-rx session kill "$SID" >/dev/null 2>&1 && SID=
+stop_recorder
+rx session kill "$SID" >/dev/null 2>&1 || fail "destroy session"
+SID=
 echo "SMOKE PASSED (scratch: $RUN)"
