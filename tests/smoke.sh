@@ -39,6 +39,9 @@ echo "== hook tests (no Rex server needed)"
 bash tests/hook.sh >"$RUN/hook-tests.out" 2>&1 || { sed 's/^/   /' "$RUN/hook-tests.out"; fail "tests/hook.sh"; }
 tail -1 "$RUN/hook-tests.out" | sed 's/^/   /'
 
+echo "== install.sh (throwaway dirs)"
+bash tests/install.sh || fail "tests/install.sh"
+
 echo "== rex config check"
 rx config check tests/config.lua >"$RUN/check.out" || { cat "$RUN/check.out"; fail "rex config check"; }
 sed 's/^/   /' "$RUN/check.out"

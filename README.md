@@ -18,6 +18,23 @@ You need:
 - bash 5.0 or later (`EPOCHREALTIME`). Tested on bash 5.3 only. zsh is untested. On older bash the hook prints one line to stderr and records nothing (tested by simulation, not on a real bash 3 or 4).
 - Git. The macOS Bash hook uses the system Perl for concurrent writes.
 
+The installer clones the plugin into `~/.config/rex/plugins/rex-ledger` (or updates it, so re-running is safe) and checks out the latest release tag, or the default branch while there is none. It does not edit `init.lua` or any shell rc file. It prints the `init.lua` line and the shell hook line for you to add, then you reload Rex.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/andrew-bierman/rex-ledger/main/install.sh | bash
+```
+
+That one-liner has not been tested against the GitHub URL, because the repository is private. From a clone, run `bash install.sh`. Pin a version with `REF=v0.1.0 bash install.sh`. Use another Rex config directory with `REX_CONFIG_DIR=...`, or another source repository with `REPO_URL=...`. `bash install.sh --help` lists these.
+
+After it runs:
+
+1. Add the printed `require("plugins.rex-ledger").setup(...)` line to `~/.config/rex/init.lua`.
+2. Add the printed `source .../hooks/ledger.sh` line as the last line of `~/.bashrc`, then open a new pane.
+3. Run `rex config check` and `rex config reload`.
+
+<details>
+<summary>Manual install</summary>
+
 1. Clone the plugin where Rex's `require` finds it:
 
    ```sh
@@ -56,6 +73,8 @@ You need:
    ```
 
    The shell hook records commands on its own. Output snippets require the recorder.
+
+</details>
 
 ## Record and find your first snippet
 
