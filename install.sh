@@ -7,8 +7,21 @@
 # Env: REX_CONFIG_DIR (default ~/.config/rex), REPO_URL (default the GitHub repo).
 set -euo pipefail
 
+usage() {
+  cat <<'USAGE'
+Install or update rex-ledger into Rex's plugin directory.
+Never edits init.lua or shell rc files; prints the lines to add.
+  bash install.sh              # latest release tag (default branch if none)
+  REF=v0.1.0 bash install.sh   # a specific tag/branch/commit
+Env: REX_CONFIG_DIR (default ~/.config/rex), REPO_URL (default the GitHub repo).
+USAGE
+}
+
+# Everything runs inside main, called on the last line, so a truncated
+# `curl | bash` download cannot execute a partial script.
+main() {
 case "${1:-}" in
-  -h|--help) sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) usage; exit 0 ;;
   "") ;;
   *) echo "unknown argument: $1 (try --help)" >&2; exit 2 ;;
 esac
@@ -23,13 +36,13 @@ command -v rex >/dev/null || echo "warning: rex not found on PATH" >&2
 
 mkdir -p "$CONFIG_DIR/plugins"
 if [ -d "$PLUGIN_DIR/.git" ]; then
-  git -C "$PLUGIN_DIR" fetch -q --tags origin
+  git -C "$PLUGIN_DIR" fetch -q --tags --force origin
 else
   git clone -q "$REPO_URL" "$PLUGIN_DIR"
 fi
 
 REF="${REF:-$(git -C "$PLUGIN_DIR" -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | head -n1)}"
-[ -n "$REF" ] || REF="$(git -C "$PLUGIN_DIR" symbolic-ref --short -q refs/remotes/origin/HEAD | sed 's#^origin/##')"
+[ -n "$REF" ] || REF="$(git -C "$PLUGIN_DIR" symbolic-ref --short -q refs/remotes/origin/HEAD | sed 's#^origin/##' || true)"
 [ -n "$REF" ] || { echo "cannot determine a ref to install; set REF=" >&2; exit 1; }
 # A branch name must track the remote, not a stale local branch.
 if git -C "$PLUGIN_DIR" show-ref -q --verify "refs/remotes/origin/$REF"; then
@@ -51,7 +64,7 @@ fi
 echo
 echo "==> To record commands, add this as the last line of ~/.bashrc (this installer never edits it):"
 echo
-echo "    source $PLUGIN_DIR/hooks/ledger.sh"
+echo "    source \"$PLUGIN_DIR/hooks/ledger.sh\""
 echo
 echo "    Open a new pane afterwards. Optional output snippets need the recorder running:"
 echo "    rex do $PLUGIN_DIR/recorder.lua --all"
@@ -62,3 +75,6 @@ if command -v rex >/dev/null && [ "$CONFIG_DIR" = "$HOME/.config/rex" ]; then
   rex config check >/dev/null && echo "    ok"
 fi
 echo "Next: rex config reload"
+}
+
+main "$@"
