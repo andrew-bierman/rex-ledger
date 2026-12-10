@@ -64,6 +64,10 @@ def run(root, binary, fixture):
         if result.returncode == 0 or endpoint.removeprefix("unix://") not in result.stderr:
             raise RuntimeError("Rex did not refuse the missing fixture endpoint")
 
+    server_env = dict(env)
+    if os.environ.get("REX_SERVER_MINIMAL_PATH") == "1":
+        server_env["PATH"] = "/usr/bin:/bin"
+
     require_unreachable()
     with (root / "rex.log").open("w+") as log:
         server = subprocess.Popen(
@@ -71,7 +75,7 @@ def run(root, binary, fixture):
              "--config", str(config), "--state-dir", str(root / "server"),
              "--block-dir", str(root / "blocks"), "--restore=false", "--tailscale=false",
              "--no-fs", "--log-level=warn"],
-            env=env, cwd=root, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+            env=server_env, cwd=root, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
             start_new_session=True,
         )
         try:

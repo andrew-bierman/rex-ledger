@@ -22,6 +22,7 @@ jobs:
           env -i HOME="$test_home" PATH="$PATH" bash -es <<'BASH'
           bash -n hooks/ledger.sh
           bash -n tests/smoke.sh
+          bash -n tests/minimal-path-e2e.sh
           bash -n tests/install.sh
           bash tests/hook.sh
           bash tests/install.sh
