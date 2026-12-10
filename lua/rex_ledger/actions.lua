@@ -96,7 +96,7 @@ function M.at_prompt(ctx, block_id)
   if not fg then return false, "the pane has no foreground process" end
   -- Only the process name counts. fg.pid == child.pid proves nothing: a pane
   -- started with shell="none" (a pager, vim, a REPL) has that too.
-  local name = (fg.name or ""):gsub("^%-", "") -- login shells show as "-bash"
+  local name = ((fg.name or ""):gsub("^%-", ""):match("([^/]+)$") or "") -- login shells show as "-bash" or "/bin/zsh"
   local is_shell = SHELLS[name]
   if not is_shell then
     return false, "the pane is running " .. tostring(fg.name) .. ", not waiting at a shell prompt"
