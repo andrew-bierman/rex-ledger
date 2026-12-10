@@ -13,6 +13,8 @@
 # REX_LEDGER_FAKE_BASH_MAJOR).
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+# Prevent user-installed mise shims from failing on untrusted mise.toml when HOME is isolated.
+export MISE_TRUSTED_CONFIG_PATHS="$ROOT${MISE_TRUSTED_CONFIG_PATHS:+:$MISE_TRUSTED_CONFIG_PATHS}"
 BASE=$HOME/.cache/rex-ledger/hooktest-$$
 mkdir -p "$BASE" || exit 2
 export TMPDIR=$HOME/.cache/rex-ledger/tmp

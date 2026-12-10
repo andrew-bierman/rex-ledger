@@ -12,6 +12,8 @@ shift
 set -u
 cd "$(dirname "$0")/.." || exit 2
 ROOT=$PWD
+# Prevent user-installed mise shims from failing on untrusted mise.toml when HOME is isolated.
+export MISE_TRUSTED_CONFIG_PATHS="$ROOT${MISE_TRUSTED_CONFIG_PATHS:+:$MISE_TRUSTED_CONFIG_PATHS}"
 RUN=$HOME/.cache/rex-ledger/test/run-$(date +%s)-$$
 DATA=$XDG_DATA_HOME/rex-ledger
 mkdir -p "$RUN" "$DATA" || exit 2
