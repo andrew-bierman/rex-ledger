@@ -47,6 +47,7 @@ rm -rf "$P" # the clone remembers its origin; start fresh against UP
 git clone -q "$ROOT" "$UP"
 git -C "$UP" tag -l | xargs -r git -C "$UP" tag -d >/dev/null
 gu() { git -C "$UP" -c user.name=t -c user.email=t@example.invalid "$@"; }
+gu checkout -q -B test-branch # CI checks out a detached HEAD; the branch-REF case needs a branch
 gu tag v0.1.0
 run "$UP" "" >/dev/null
 [ "$(git -C "$P" rev-parse HEAD)" = "$(git -C "$UP" rev-parse v0.1.0)" ] || fail "initial tag"

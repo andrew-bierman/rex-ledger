@@ -5,6 +5,9 @@ on:
     branches: [main]
 permissions:
   contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   hook:
     runs-on: ubuntu-24.04
@@ -19,5 +22,7 @@ jobs:
           env -i HOME="$test_home" PATH="$PATH" bash -es <<'BASH'
           bash -n hooks/ledger.sh
           bash -n tests/smoke.sh
+          bash -n tests/install.sh
           bash tests/hook.sh
+          bash tests/install.sh
           BASH
