@@ -29,7 +29,7 @@ The December 10, 2026 inventory started from GitHub `main` at `f48331cf2fdff0ce2
 3. [Source-install verification](#source-install-verification)
 4. [Go-live decision](#go-live-decision)
 
-The queue recheck found zero distinct, immediately runnable new launch blockers, three short of the minimum. The existing recovery bead covers the partial-record check, this slice covers roadmap publication, and the existing release handoff covers installer and smoke proof once Andrew confirms the source SHA.
+The queue recheck found zero distinct, immediately runnable new launch blockers, three short of the minimum. The existing recovery bead covers the partial-record check, this slice covers roadmap publication, and source-install verification awaits a current assignee. The closed handoff in `rxl-aqlu` records the earlier release work.
 
 ### Partial final JSONL recovery
 
@@ -41,12 +41,12 @@ The publisher and authorized merger own this gate. Publication can proceed along
 
 ### Source-install verification
 
-The release owner is tracked in the `rxl-aqlu` handoff. After the required merges, have Andrew confirm the exact source SHA and check CI on it. GitHub currently publishes `v0.1.0` and `v0.2.0`. With `REF` unset, the installer selects `v0.2.0` at `9a29d91f744e70ad1742dfff74911675875a40bc`. That SHA passed its hook job and precedes the installer CI and minimal-PATH test changes on current `main`. Check the documented install path against the approved SHA in a fresh checkout and record any required pin. [Installer instructions](../README.md#install) · [Published default release](https://github.com/andrew-bierman/rex-ledger/releases/tag/v0.2.0) · [Tag SHA hook](https://github.com/andrew-bierman/rex-ledger/actions/runs/48410609603/job/148765510681) · [Installer CI](https://github.com/andrew-bierman/rex-ledger/pull/11)
+The current verification assignee is pending. The earlier `rxl-aqlu` handoff is closed. After the required merges, Andrew confirms the exact source SHA before the release owner checks CI and runs isolated install and smoke verification on that SHA. GitHub currently publishes `v0.1.0` and `v0.2.0`. The December 10 ref audit and installer logic indicate an expected fresh checkout of `v0.2.0` at `9a29d91f744e70ad1742dfff74911675875a40bc` with `REF` unset. That SHA passed its hook job and precedes the installer CI and minimal-PATH test changes on current `main`. Check the documented install path against the approved SHA in a fresh checkout and record any required pin. [Installer instructions](../README.md#install) · [Published default release](https://github.com/andrew-bierman/rex-ledger/releases/tag/v0.2.0) · [Tag SHA hook](https://github.com/andrew-bierman/rex-ledger/actions/runs/48410609603/job/148765510681) · [Installer CI](https://github.com/andrew-bierman/rex-ledger/pull/11)
 
 Record the installed SHA, Rex and Bash versions, all seven actions, matching `ledger_list` and `ledger_output` IDs, the complete `ledger-snippet-check` line, the isolated smoke results, zero remaining fixture sessions and a refused connection to the stopped fixture socket. Record the previous verified SHA for rollback. An approved isolated Rex client can supplement the automated picker coverage. [Release runbook](RELEASING.md#2-confirm-the-install-ref-and-prove-it-in-isolation)
 
 ### Go-live decision
 
-Andrew confirms the release SHA and calendar date and records the go-live decision after the roadmap merge and isolated source-install proof. [Decision in the release runbook](RELEASING.md#3-record-the-go-live-decision)
+Andrew confirms the calendar date and records the go-live decision after the roadmap merge and isolated source-install proof. [Decision in the release runbook](RELEASING.md#3-record-the-go-live-decision)
 
 See the [source-install verification note](history/2026-12-10-source-install-ref-evidence.md) for the revision check used in this audit. Longer-term design ideas live in the [design roadmap](DESIGN.md#roadmap-not-built).
