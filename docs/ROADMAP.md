@@ -1,6 +1,6 @@
 # Rex Ledger go-live roadmap
 
-**Preview. Go-live is pending.** The verified first-snippet change still needs a green PR and merge. Release verification then needs to identify the source revision users should install and repeat the install and smoke checks from that revision. Andrew owns the go-live decision. The requested target is 8 AM Mountain Time, with the calendar date still open.
+**Preview. Go-live is pending.** Onboarding documentation has merged. The next slice resolves the partial-record evidence, publishes this roadmap, and proves a fresh install from the source revision Andrew approves. Andrew owns the go-live decision. The requested target is 8 AM Mountain Time, with the calendar date still open.
 
 ## What ships today
 
@@ -18,22 +18,35 @@ printf '%s\n' ledger-snippet-check
 
 In the Ledger palette, search for the `printf` command and choose **Show recorded output**. The pager should show a complete line reading `ledger-snippet-check`. The CLI equivalent gets the record ID from `ledger_list` and checks the same ID and a complete marker line in `ledger_output`. The README has separate checks for a missing row and a missing snippet.
 
-The onboarding worker verified this path at `cfb09f904a6b90762dbc50bb09e06dfb85aef46b` with Rex 1.0.2-preview.1 (API 37), Bash 5.3 and Linux. A disposable config reloaded with all seven Ledger actions. Both actions returned the same synthetic record ID and the output contained the exact marker line. Full smoke, recorder restart and the unset-`TMPDIR` blank-Enter check passed. The private fixture ended with no sessions and its socket refused connections after shutdown. The proof is recorded in rig bead `rxl-t2tv`.
+The onboarding worker verified this path at `cfb09f904a6b90762dbc50bb09e06dfb85aef46b` with Rex 1.0.2-preview.1 (API 37), Bash 5.3 and Linux. A disposable config reloaded with all seven Ledger actions. Both actions returned the same synthetic record ID and the output contained the exact marker line. Full smoke, recorder restart and the unset-`TMPDIR` blank-Enter check passed. The private fixture ended with no sessions and its socket refused connections after shutdown. Rig bead `rxl-t2tv` records the proof. The onboarding documentation merged in December 2026. [Onboarding PR](https://github.com/andrew-bierman/rex-ledger/pull/7)
 
 ## Launch order
 
-Resolve queue IDs with `gc bd show <id>` in the `rex-ledger` rig. The baseline audit is `rxl-beua`. The queue reconciliation in `rxl-dxaa` found zero distinct new launch items against a target of three to six. The existing queue covers the remaining work.
+The December 10, 2026 inventory started from GitHub `main` at `f48331cf2fdff0ce2833f4b690fdbeca8c9caae2`. The baseline's `Release checks / hook` job passed. GitHub listed zero open issues, milestones and PRs. The blank-Enter fix and recorder-restart proof have merged. The old blank-Enter tracker `rxl-irk` still appears open in the rig. Resolve existing rig references with `gc bd show <id>` in `rex-ledger`. [Baseline commit](https://github.com/andrew-bierman/rex-ledger/commit/f48331cf2fdff0ce2833f4b690fdbeca8c9caae2) · [Baseline hook](https://github.com/andrew-bierman/rex-ledger/actions/runs/48474901326/job/148907969348) · [Blank-Enter fix](https://github.com/andrew-bierman/rex-ledger/pull/5) · [Recorder recovery](https://github.com/andrew-bierman/rex-ledger/pull/6)
 
-| Order | Owner | Evidence and exit gate |
-| --- | --- | --- |
-| 1. Baseline and PR triage | Baseline owner · `rxl-beua` | GitHub `main` at `97467518d3a51d21c1b6ab774b2d752c77d9e3c9` passed the hook job. PR #5 resolved blank-Enter association and PR #6 added recorder recovery proof. Refresh the baseline after launch merges. |
-| 2. First-snippet onboarding | Onboarding owner · `rxl-t2tv` | The disposable install, CLI retrieval and regression runs passed locally. Incorporate the verified onboarding revision in the merge candidate. |
-| 3. Queue reconciliation | Queue owner · `rxl-dxaa` | Reused the existing rollout beads. `rxl-irk` still tracks the already merged blank-Enter fix. `rxl-asv` owns the remaining partial final JSONL record test. If it identifies a launch-blocking fix, merge it and include it in the verified distribution revision. |
-| 4. Roadmap and runbook publication | Publisher and authorized merger · `rxl-nopb` | Pending. Verify `Release checks / hook` and any additional required checks on the latest PR head, merge through the authorized private PR, and record the merged PR URL in the rig. |
-| 5. Distribution verification | Release owner · `rxl-aqlu` | Pending. Confirm the source-install ref after required merges, verify CI, and prove fresh install, marker retrieval and private fixture teardown from that ref. Follow the [release runbook](RELEASING.md). |
+1. [Partial final JSONL recovery](#partial-final-jsonl-recovery)
+2. [Roadmap publication](#roadmap-publication)
+3. [Source-install verification](#source-install-verification)
+4. [Go-live decision](#go-live-decision)
 
-The fixture lesson is tracked alongside the roadmap in `rxl-hml2`. A real palette run can supplement the automated result when an approved isolated client is available.
+The queue recheck found zero distinct, immediately runnable new launch blockers, three short of the minimum. The existing recovery bead covers the partial-record check, this slice covers roadmap publication, and source-install verification awaits a current assignee. The closed handoff in `rxl-aqlu` records the earlier release work.
 
-The baseline work and launch queue were checked on 2026-12-07. [Baseline revision](https://github.com/andrew-bierman/rex-ledger/tree/97467518d3a51d21c1b6ab774b2d752c77d9e3c9) · [Baseline hook result](https://github.com/andrew-bierman/rex-ledger/actions/runs/47564212139/job/145812178579) · [PR #5](https://github.com/andrew-bierman/rex-ledger/pull/5) · [PR #6](https://github.com/andrew-bierman/rex-ledger/pull/6)
+### Partial final JSONL recovery
 
-Longer-term design ideas live in the [design roadmap](DESIGN.md#roadmap-not-built).
+The recovery owner is tracked in `rxl-asv`. Use disposable ledger data and the recorder restart fixture. The merged minimal-PATH test covers a malformed row followed by valid entries and checks that forgetting an entry preserves the malformed row. Record how an interrupted final record behaves across restart. If the result requires a launch-blocking fix, merge the focused regression and fix with green CI before confirming the distribution revision. [Minimal-PATH test changes](https://github.com/andrew-bierman/rex-ledger/pull/13)
+
+### Roadmap publication
+
+The publisher and authorized merger own this gate. Publication can proceed alongside the recovery check. Record the latest tested PR head, successful `Release checks / hook` and any other required checks, canonical merged PR URL, and resulting `main` SHA. After the merge, verify the roadmap anchors and linked history note on `main`. The first onboarding and runbook publication is already recorded under `rxl-nopb`. [Prior publication PR](https://github.com/andrew-bierman/rex-ledger/pull/7)
+
+### Source-install verification
+
+The current verification assignee is pending. The earlier `rxl-aqlu` handoff is closed. After the required merges, Andrew confirms the exact source SHA before the release owner checks CI and runs isolated install and smoke verification on that SHA. GitHub currently publishes `v0.1.0` and `v0.2.0`. The December 10 ref audit and installer logic indicate an expected fresh checkout of `v0.2.0` at `9a29d91f744e70ad1742dfff74911675875a40bc` with `REF` unset. That SHA passed its hook job and precedes the installer CI and minimal-PATH test changes on current `main`. Check the documented install path against the approved SHA in a fresh checkout and record any required pin. [Installer instructions](../README.md#install) · [Published default release](https://github.com/andrew-bierman/rex-ledger/releases/tag/v0.2.0) · [Tag SHA hook](https://github.com/andrew-bierman/rex-ledger/actions/runs/48410609603/job/148765510681) · [Installer CI](https://github.com/andrew-bierman/rex-ledger/pull/11)
+
+Record the installed SHA, Rex and Bash versions, all seven actions, matching `ledger_list` and `ledger_output` IDs, the complete `ledger-snippet-check` line, the isolated smoke results, zero remaining fixture sessions and a refused connection to the stopped fixture socket. Record the previous verified SHA for rollback. An approved isolated Rex client can supplement the automated picker coverage. [Release runbook](RELEASING.md#2-confirm-the-install-ref-and-prove-it-in-isolation)
+
+### Go-live decision
+
+Andrew confirms the calendar date and records the go-live decision after the roadmap merge and isolated source-install proof. [Decision in the release runbook](RELEASING.md#3-record-the-go-live-decision)
+
+See the [source-install verification note](history/2026-12-10-source-install-ref-evidence.md) for the revision check used in this audit. Longer-term design ideas live in the [design roadmap](DESIGN.md#roadmap-not-built).
