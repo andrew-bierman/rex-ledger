@@ -77,7 +77,7 @@ if phase == "blank" then
     for _, snip in ipairs(snippets) do
       if cmd and snip.cmd_id == cmd.id then
         matches = matches + 1
-        has_output = snip.text:find("\nledger-blank-" .. marker .. "\n", 1, true)
+        has_output = ("\n" .. snip.text .. "\n"):find("\nledger-blank-" .. marker .. "\n", 1, true)
       end
     end
     check("one snippet for " .. marker .. " with its full output line", matches == 1 and has_output)
