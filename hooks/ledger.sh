@@ -8,10 +8,9 @@
 # (default dir: ${XDG_DATA_HOME:-~/.local/share}/rex-ledger). The format is
 # described in docs/DESIGN.md. Nothing here needs Rex or the Lua recorder.
 #
-# Status: bash 5 is TESTED (bash 5.3; tests/hook.sh). zsh is UNTESTED: zsh was
-# not installed where this was written (mise cannot install it), so the zsh
-# branches are written from the zsh manual. Needs bash >= 5.0 (EPOCHREALTIME)
-# or zsh; any other shell prints one line to stderr and records nothing.
+# Status: bash 5 (tests/hook.sh) and zsh 5.9 on macOS (tests/hook.sh) are
+# TESTED. Needs bash >= 5.0 (EPOCHREALTIME) or zsh; any other shell prints one
+# line to stderr and records nothing.
 #
 # SECRETS: command lines are redacted before they are written (best effort, see
 # README "Secrets and privacy"). Lines you hid from history (leading space with
@@ -54,7 +53,14 @@ __RL_TTY=$(tty 2>/dev/null) || __RL_TTY=
 # The ledger holds command lines: keep it private to this user.
 (umask 077; mkdir -p "$__RL_DIR/commands") 2>/dev/null
 chmod 700 "$__RL_DIR" "$__RL_DIR/commands" 2>/dev/null
-chmod 600 "$__RL_DIR"/commands/*.jsonl 2>/dev/null
+__rl_chmod_existing() {
+  [ -n "${ZSH_VERSION-}" ] && setopt localoptions nullglob 2>/dev/null
+  local f
+  for f in "$__RL_DIR"/commands/*.jsonl; do
+    [ -e "$f" ] && chmod 600 "$f" 2>/dev/null
+  done
+}
+__rl_chmod_existing
 
 if [ -n "${ZSH_VERSION-}" ]; then
   __RL_SHELL=zsh
@@ -67,24 +73,29 @@ fi
 
 # __rl_bytes STRING -> REPLY is its length in bytes (not characters).
 __rl_bytes() {
-  if [ "$__RL_SHELL" = zsh ]; then
-    REPLY=$(printf %s "$1" | wc -c) # UNTESTED zsh path
-  else
-    local LC_ALL=C
-    REPLY=${#1}
-  fi
+  local LC_ALL=C
+  [ "$__RL_SHELL" = zsh ] && setopt localoptions nomultibyte 2>/dev/null
+  REPLY=${#1}
 }
 
 # __rl_cut STRING MAXBYTES -> REPLY holds at most MAXBYTES bytes of STRING,
 # never ending inside a UTF-8 character; __rl_cut_hit is 1 when text was cut.
-# ${s:0:n} counts characters in a UTF-8 locale, so bash slices under LC_ALL=C.
+# ${s:0:n} counts characters in a UTF-8 locale, so bash slices under LC_ALL=C
+# and zsh slices with nomultibyte.
 __rl_cut() {
   __rl_cut_hit=
   if [ "$__RL_SHELL" = zsh ]; then
-    # UNTESTED: zsh slices bytes with the multibyte option off.
-    local s=$1 n=$2
+    local s=$1 n=$2 c next
     setopt localoptions nomultibyte 2>/dev/null
-    if [ "${#s}" -gt "$n" ]; then s=${s[1,$n]}; __rl_cut_hit=1; fi
+    if [ "${#s}" -gt "$n" ]; then
+      next=${s[$((n + 1))]}
+      s=${s[1,$n]}
+      __rl_cut_hit=1
+      if [[ $next == [$'\x80'-$'\xbf'] ]]; then
+        while [ -n "$s" ] && c=${s[-1]} && [[ $c == [$'\x80'-$'\xbf'] ]]; do s=${s%?}; done
+        [ -n "$s" ] && c=${s[-1]} && [[ $c == [$'\xc0'-$'\xff'] ]] && s=${s%?}
+      fi
+    fi
     REPLY=$s
     return 0
   fi
@@ -137,9 +148,10 @@ __rl_actor() {
     esac
     return 0
   fi
+  [ "$__RL_SHELL" = zsh ] && setopt localoptions shwordsplit 2>/dev/null
   for v in $__RL_AGENT_VARS; do
     case $v in *[!A-Za-z0-9_]* | [0-9]*) continue ;; esac
-    if [ -n "${ZSH_VERSION-}" ]; then val=${(P)v-}; else val=${!v-}; fi # UNTESTED in zsh
+    if [ "$__RL_SHELL" = zsh ]; then val=${(P)v-}; else val=${!v-}; fi
     if [ -n "$val" ]; then
       __rl_actor_v=agent
       __rl_actor_src=env:$v
@@ -175,8 +187,12 @@ __RL_REDACT_RES=(
 __rl_redact() {
   local s=$1 out m re nc=
   if [ "${REX_LEDGER_REDACT-1}" = 0 ]; then REPLY=$s; return 0; fi
-  shopt -q nocasematch && nc=1
-  shopt -s nocasematch
+  if [ "$__RL_SHELL" = zsh ]; then
+    setopt localoptions nocasematch norematchpcre 2>/dev/null
+  else
+    shopt -q nocasematch && nc=1
+    shopt -s nocasematch
+  fi
   local -a res=("${__RL_REDACT_RES[@]}")
   if [ -n "${REX_LEDGER_REDACT_EXTRA-}" ]; then
     local line
@@ -185,14 +201,22 @@ __rl_redact() {
   for re in "${res[@]}"; do
     out=
     while [[ $s =~ $re ]]; do
-      m=${BASH_REMATCH[0]}
-      [ -n "$m" ] || break
-      out+=${s%%"$m"*}${BASH_REMATCH[1]}"[REDACTED]"
+      if [ "$__RL_SHELL" = zsh ]; then
+        m=$MATCH
+        [ -n "$m" ] || break
+        out+=${s%%"$m"*}${match[1]-}"[REDACTED]"
+      else
+        m=${BASH_REMATCH[0]}
+        [ -n "$m" ] || break
+        out+=${s%%"$m"*}${BASH_REMATCH[1]-}"[REDACTED]"
+      fi
       s=${s#*"$m"}
     done
     s=$out$s
   done
-  [ -n "$nc" ] || shopt -u nocasematch
+  if [ "$__RL_SHELL" != zsh ]; then
+    [ -n "$nc" ] || shopt -u nocasematch
+  fi
   REPLY=$s
 }
 
@@ -200,6 +224,7 @@ __rl_redact() {
 # an opt-out list (REX_LEDGER_IGNORE_CMDS / REX_LEDGER_IGNORE_DIRS).
 __rl_ignored() {
   local w d
+  [ "$__RL_SHELL" = zsh ] && setopt localoptions shwordsplit 2>/dev/null
   if [ -n "${REX_LEDGER_IGNORE_CMDS-}" ]; then
     w=${1#"${1%%[![:space:]]*}"}
     w=${w%%[[:space:]]*}
@@ -324,7 +349,7 @@ __rl_precmd() {
 }
 
 if [ "$__RL_SHELL" = zsh ]; then
-  # UNTESTED. zsh hands the command line to preexec as $1.
+  # zsh hands the command line to preexec as $1.
   __rl_preexec_zsh() {
     __rl_have=1
     __rl_now

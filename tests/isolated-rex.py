@@ -30,10 +30,14 @@ def interrupted(signum, _frame):
 def run(root, binary, fixture):
     endpoint = f"unix://{root}/rex.sock"
     (root / "bin").mkdir()
+    path_parts = [
+        p for p in os.environ.get("PATH", os.defpath).split(os.pathsep)
+        if p and not p.rstrip("/").endswith("/mise/shims")
+    ]
     env = {
         "HOME": str(root),
         "REX_TEST_SOCKET": str(root / "rex.sock"),
-        "PATH": f"{root}/bin:{os.environ.get('PATH', os.defpath)}",
+        "PATH": f"{root}/bin:{os.pathsep.join(path_parts)}",
         "SHELL": "/bin/sh",
         "TMPDIR": str(root),
         "LC_ALL": "C",

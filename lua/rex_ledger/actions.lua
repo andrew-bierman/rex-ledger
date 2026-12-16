@@ -279,7 +279,7 @@ function M.define(cfg)
   if defined then return end
   defined = true
   local function must(rec_id, days)
-    local rec = store.find(cfg, rec_id, days)
+    local rec = store.find(active_cfg, rec_id, days)
     if not rec then error("no ledger entry with id " .. rec_id, 0) end
     return rec
   end
