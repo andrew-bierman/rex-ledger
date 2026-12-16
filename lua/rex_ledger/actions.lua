@@ -269,9 +269,15 @@ local CHOICES = {
   { id = "output", title = "Show recorded output", subtitle = "Opens the snippet in a pager window", icon = "document" },
 }
 
+local active_cfg
+local defined = false
+
 -- define registers the actions. Must be called while the config file loads:
 -- rex.action is an error later (docs: reference/lua, "Where Each Function Works").
 function M.define(cfg)
+  active_cfg = cfg
+  if defined then return end
+  defined = true
   local function must(rec_id, days)
     local rec = store.find(cfg, rec_id, days)
     if not rec then error("no ledger entry with id " .. rec_id, 0) end
@@ -288,7 +294,7 @@ function M.define(cfg)
     keywords = "history commands shell recorded ledger",
     args = FILTER_ARGS,
     run = function(ctx, args)
-      local records, skipped = store.search(cfg, filter_from(ctx, args))
+      local records, skipped = store.search(active_cfg, filter_from(ctx, args))
       if skipped > 0 then
         rex.log("warn", "rex-ledger: skipped " .. skipped .. " unreadable ledger lines") -- docs: reference/lua rex.log
       end
@@ -322,7 +328,7 @@ function M.define(cfg)
       elseif choice == "jump" then
         res, err = M.jump(ctx, rec)
       else
-        res, err = M.output(cfg, ctx, rec, { view = true })
+        res, err = M.output(active_cfg, ctx, rec, { view = true })
         if res then res.text = nil end -- the pager shows it
       end
       if res == nil then fail(err) end
@@ -339,7 +345,7 @@ function M.define(cfg)
     args = FILTER_ARGS,
     run = function(ctx, args)
       local out = {}
-      local records, skipped = store.search(cfg, filter_from(ctx, args))
+      local records, skipped = store.search(active_cfg, filter_from(ctx, args))
       for _, r in ipairs(records) do
         r._day = nil
         out[#out + 1] = r
@@ -399,7 +405,7 @@ function M.define(cfg)
         if q and not ((r.cmd or ""):lower():find(q, 1, true) or (r.cwd or ""):lower():find(q, 1, true)) then return false end
         return true
       end
-      local dry = store.forget(cfg, match, { all = args.all, dry = true })
+      local dry = store.forget(active_cfg, match, { all = args.all, dry = true })
       if dry.commands == 0 and dry.snippets == 0 then return { message = "nothing matches", forgotten = dry } end
       if args.confirm ~= true then
         local choice, why = rex.ui.pick({
@@ -414,7 +420,7 @@ function M.define(cfg)
         end
         if choice ~= "yes" then return { message = "cancelled", would_forget = dry } end
       end
-      return { forgotten = store.forget(cfg, match, { all = args.all }) }
+      return { forgotten = store.forget(active_cfg, match, { all = args.all }) }
     end,
   })
 
@@ -426,7 +432,7 @@ function M.define(cfg)
     description = "Delete day files older than retention_days (commands) and snippet_retention_days (snippets), and old output view files.",
     args = {},
     run = function()
-      return { pruned = store.prune(cfg) }
+      return { pruned = store.prune(active_cfg) }
     end,
   })
 
@@ -452,15 +458,15 @@ function M.define(cfg)
     description = "Return the output snippet recorded for a command; view=true also opens it in a pager window.",
     args = { id = "string", view = "boolean?" },
     run = function(ctx, args)
-      local res, err = M.output(cfg, ctx, must(args.id), { view = args.view })
+      local res, err = M.output(active_cfg, ctx, must(args.id), { view = args.view })
       if res == nil then fail(err) end
       return res
     end,
   })
 
-  if cfg.key then
+  if active_cfg.key then
     -- docs: customize/keyboard-shortcuts "Binding a Key"
-    rex.bind(cfg.key, "ledger_search")
+    rex.bind(active_cfg.key, "ledger_search")
   end
 end
 
