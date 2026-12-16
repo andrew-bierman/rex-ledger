@@ -14,13 +14,13 @@ Shell history forgets where a command ran, which Rex pane ran it, whether it fai
 
 You need:
 
-- Rex `1.0.1` or newer with `rex` on your `PATH` (tested on `1.0.2-preview.1`, API revision 37; Amber's CLI requires Rex API revision >= 18). The isolated smoke check uses a Rex version with `rex server run --no-fs`.
+- Rex `1.0.1+` (API revision `>= 31`) with `rex` on your `PATH` (tested on `1.0.2-preview.1`, API revision 37; Amber's CLI requires Rex API revision >= 18). The isolated smoke check uses a Rex version with `rex server run --no-fs`.
 - bash 5.0 or later (`EPOCHREALTIME`). Tested on bash 5.3 only. zsh is untested. On older bash the hook prints one line to stderr and records nothing (tested by simulation, not on a real bash 3 or 4).
 - Git. The macOS Bash hook uses the system Perl for concurrent writes.
 
 ### With Amber (recommended)
 
-Install with [Amber](https://github.com/andrew-bierman/amber):
+Install with [Amber](https://github.com/rawnly/amber):
 
 ```sh
 amber install andrew-bierman/rex-ledger
