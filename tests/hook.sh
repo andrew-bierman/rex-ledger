@@ -202,5 +202,90 @@ echo "== unsupported shells"
 printf '%s\n' 'echo nope' 'exit' | run_shell old 'export REX_LEDGER_FAKE_BASH_MAJOR=4'
 check "old bash (simulated): one-line notice, nothing recorded" 'grep -q "too old" "$BASE/old/out" && [ ! -e "$BASE/old/data/commands" ]'
 
+if command -v zsh >/dev/null 2>&1; then
+  echo "== zsh"
+  run_zsh() {
+    local name=$1 extra=${2-} d=$BASE/$1
+    mkdir -p "$d"
+    {
+      printf 'export REX_LEDGER_DIR=%q\nHISTFILE=%q\n' "$d/data" "$d/hist"
+      cat <<RC
+unset CLAUDECODE AI_AGENT REX_LEDGER_ACTOR REX_BLOCK REX_SESSION
+PS1='zsh> '
+$extra
+RC
+      printf 'source %q\n' "$ROOT/hooks/ledger.sh"
+    } >"$d/.zshrc"
+    ZDOTDIR="$d" zsh -d -i -s >"$d/out" 2>"$d/err"
+  }
+
+  printf '%s\n' \
+    'echo hi "q" \\ back' \
+    'false' \
+    'export SECRET_TOKEN=sk-live-abc123' \
+    'mysql -u root -pHunter2pass db' \
+    'curl -H "Authorization: Bearer ghp_abcdefghijklmnopqrstuvwxyz0123" x' \
+    'echo AKIAABCDEFGHIJKLMNOP' \
+    'git clone https://u:pw123@example.com/r.git' \
+    'mkdir -pv a' \
+    'run --password hunter2 now' \
+    'sleep 1' \
+    'exit' | run_zsh zsh-basic ''
+  C=$(cmds_of "$BASE/zsh-basic/data")
+  check "zsh: no hook errors on stderr" '! grep -qE "no matches found|command not found: shopt" "$BASE/zsh-basic/err"' "$(cat "$BASE/zsh-basic/err")"
+  check "zsh: quotes and backslashes survive" '[[ $C == *"echo hi \"q\" \\\\ back"* ]]' "$C"
+  check "zsh: SECRET_TOKEN value redacted" '[[ $C == *"export SECRET_TOKEN=[REDACTED]"* && $C != *abc123* ]]' "$C"
+  check "zsh: mysql -p password redacted" '[[ $C == *"-p[REDACTED] db"* && $C != *Hunter2pass* ]]' "$C"
+  check "zsh: bearer and ghp token redacted" '[[ $C != *ghp_abcdefghijklmnop* ]]' "$C"
+  check "zsh: AKIA key redacted" '[[ $C != *AKIAABCDEFGHIJKLMNOP* ]]' "$C"
+  check "zsh: url password redacted" '[[ $C != *pw123* ]]' "$C"
+  check "zsh: --password value redacted" '[[ $C != *hunter2* ]]' "$C"
+  check "zsh: mkdir -pv is not mistaken for a password" '[[ $C == *"mkdir -pv a"* ]]' "$C"
+  read -r n bad _ <<<"$(validate_dir "$BASE/zsh-basic/data")"
+  check "zsh: all lines parse" '[ "$n" = 10 ] && [ "$bad" = 0 ]' "n=$n bad=$bad"
+  check "zsh: records shell=zsh, exit=1 for false, cwd, and dur_ms>=900 for sleep 1" 'python3 -I - "$BASE/zsh-basic/data" "$PWD" <<'\''PY'\''
+import glob, json, sys
+recs = [json.loads(raw) for f in glob.glob(sys.argv[1] + "/commands/*.jsonl") for raw in open(f, "rb").read().splitlines() if raw]
+by_cmd = {r["cmd"]: r for r in recs}
+assert all(r["shell"] == "zsh" for r in recs), recs
+assert by_cmd["false"]["exit"] == 1, by_cmd["false"]
+assert by_cmd["mkdir -pv a"]["cwd"] == sys.argv[2], by_cmd["mkdir -pv a"]
+assert by_cmd["sleep 1"]["dur_ms"] >= 900, by_cmd["sleep 1"]
+PY'
+
+  printf '%s\n' 'export MY_TOKEN=visible-value' 'exit' | run_zsh zsh-noredact 'export REX_LEDGER_REDACT=0'
+  check "zsh: REX_LEDGER_REDACT=0 keeps the text" '[[ $(cmds_of "$BASE/zsh-noredact/data") == *visible-value* ]]'
+
+  printf '%s\n' 'echo ZZ-9999-ZZ' 'exit' | run_zsh zsh-extra 'export REX_LEDGER_REDACT_EXTRA="(echo )ZZ-[0-9]+-ZZ"'
+  check "zsh: REX_LEDGER_REDACT_EXTRA pattern applies" '[[ $(cmds_of "$BASE/zsh-extra/data") == *"echo [REDACTED]"* ]]'
+
+  printf '%s\n' ' echo hidden-zsh' 'echo shown-zsh' 'exit' | run_zsh zsh-hide 'setopt histignorespace'
+  C=$(cmds_of "$BASE/zsh-hide/data")
+  check "zsh: histignorespace skips leading-space command" '[[ $C != *hidden-zsh* && $C == *shown-zsh* ]]' "$C"
+
+  printf '%s\n' ' echo hidden-opt' 'exit' | run_zsh zsh-hide-opt 'setopt histignorespace; export REX_LEDGER_HIDDEN=1'
+  check "zsh: REX_LEDGER_HIDDEN=1 opts in to hidden lines" '[[ $(cmds_of "$BASE/zsh-hide-opt/data") == *hidden-opt* ]]'
+
+  printf '%s\n' 'pass show x' 'echo kept' 'cd /var/tmp' 'echo in-ignored-dir' 'exit' |
+    run_zsh zsh-ign 'export REX_LEDGER_IGNORE_CMDS="pass gpg"; export REX_LEDGER_IGNORE_DIRS=/usr/bin:/var/tmp'
+  C=$(cmds_of "$BASE/zsh-ign/data")
+  check "zsh: ignored command and directory are not recorded" '[[ $C != *"pass show"* && $C == *"echo kept"* && $C != *in-ignored-dir* ]]' "$C"
+
+  printf '%s\n' 'echo as-agent' 'exit' | run_zsh zsh-agent 'export CLAUDECODE=1'
+  check "zsh: agent var detected across space-separated REX_LEDGER_AGENT_VARS" 'python3 -I - "$BASE/zsh-agent/data" <<'\''PY'\''
+import glob, json, sys
+recs = [json.loads(raw) for f in glob.glob(sys.argv[1] + "/commands/*.jsonl") for raw in open(f, "rb").read().splitlines() if raw]
+assert len(recs) == 1 and recs[0]["actor"] == "agent" and recs[0]["actor_src"] == "env:CLAUDECODE", recs
+PY'
+
+  printf '%s\n' "echo $EMOJI" "echo $(printf 'a"%.0s' $(seq 1 3000))" 'exit' | run_zsh zsh-caps ''
+  read -r n bad longest utf <<<"$(validate_dir "$BASE/zsh-caps/data")"
+  check "zsh: long multibyte and quote-heavy commands: 2 records, valid JSON, <=4096 bytes, valid UTF-8" \
+    '[ "$n" = 2 ] && [ "$bad" = 0 ] && [ "$longest" -le 4096 ] && [ "$utf" = 0 ]' \
+    "n=$n bad=$bad longest=$longest utf=$utf"
+else
+  echo "skip  zsh (not installed)"
+fi
+
 echo
 if [ "$FAILS" = 0 ]; then echo "HOOK TESTS PASSED"; else echo "$FAILS HOOK TEST(S) FAILED"; exit 1; fi
