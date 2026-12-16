@@ -14,9 +14,40 @@ Shell history forgets where a command ran, which Rex pane ran it, whether it fai
 
 You need:
 
-- Rex with `rex` on your `PATH`. The isolated smoke check uses a Rex version with `rex server run --no-fs`.
+- Rex `1.0.1` or newer with `rex` on your `PATH` (tested on `1.0.2-preview.1`, API revision 37; Amber's CLI requires Rex API revision >= 18). The isolated smoke check uses a Rex version with `rex server run --no-fs`.
 - bash 5.0 or later (`EPOCHREALTIME`). Tested on bash 5.3 only. zsh is untested. On older bash the hook prints one line to stderr and records nothing (tested by simulation, not on a real bash 3 or 4).
 - Git. The macOS Bash hook uses the system Perl for concurrent writes.
+
+### With Amber (recommended)
+
+Install with [Amber](https://github.com/andrew-bierman/amber):
+
+```sh
+amber install andrew-bierman/rex-ledger
+```
+
+Add `rex-ledger` to your `~/.config/rex/init.lua` (specify `main = "rex_ledger"` because the Lua module uses an underscore):
+
+```lua
+local amber = require("amber")
+amber.setup({
+  {
+    "andrew-bierman/rex-ledger",
+    main = "rex_ledger",
+    version = "^0.2.0",
+    opts = { key = "ctrl+alt+h" },
+  },
+})
+```
+
+Then verify, reload, and source the shell hook in `~/.bashrc` (point it at your Amber plugin checkout, e.g. `~/.local/share/rex/amber/plugins/rex-ledger/hooks/ledger.sh`):
+
+```sh
+rex config check && rex config reload
+```
+
+<details>
+<summary>Alternative: install.sh or manual install</summary>
 
 The installer clones the plugin into `~/.config/rex/plugins/rex-ledger` (or updates it, so re-running is safe) and checks out the latest release tag, or the default branch while there is none. It does not edit `init.lua` or any shell rc file. It prints the `init.lua` line and the shell hook line for you to add, then you reload Rex.
 
@@ -24,7 +55,7 @@ The installer clones the plugin into `~/.config/rex/plugins/rex-ledger` (or upda
 curl -fsSL https://raw.githubusercontent.com/andrew-bierman/rex-ledger/main/install.sh | bash
 ```
 
-That one-liner has not been tested against the GitHub URL, because the repository is private. From a clone, run `bash install.sh`. Pin a version with `REF=v0.1.0 bash install.sh`. Use another Rex config directory with `REX_CONFIG_DIR=...`, or another source repository with `REPO_URL=...`. `bash install.sh --help` lists these.
+From a clone, run `bash install.sh`. Pin a version with `REF=v0.1.0 bash install.sh`. Use another Rex config directory with `REX_CONFIG_DIR=...`, or another source repository with `REPO_URL=...`. `bash install.sh --help` lists these.
 
 After it runs:
 
@@ -32,8 +63,7 @@ After it runs:
 2. Add the printed `source .../hooks/ledger.sh` line as the last line of `~/.bashrc`, then open a new pane.
 3. Run `rex config check` and `rex config reload`.
 
-<details>
-<summary>Manual install</summary>
+For a manual clone:
 
 1. Clone the plugin where Rex's `require` finds it:
 

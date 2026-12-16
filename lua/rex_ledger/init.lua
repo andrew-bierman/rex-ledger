@@ -5,7 +5,7 @@ local M = {}
 
 -- setup merges options over the defaults (see config.lua) and defines the
 -- ledger_* actions. Call it from init.lua, while the config file loads.
-function M.setup(opts)
+function M.setup(opts, _ctx)
   local cfg = config.merge(opts)
   -- The recorder is a separate process and never sees setup{}. Say so for any
   -- option it needs, so nobody assumes a protection that is not applied there.
