@@ -29,16 +29,21 @@ amber install andrew-bierman/rex-ledger
 Add `rex-ledger` to your `~/.config/rex/init.lua` (specify `main = "rex_ledger"` because the Lua module uses an underscore):
 
 ```lua
-local amber = require("amber")
+local amber = dofile(os.getenv("HOME") .. "/.local/share/rex/amber/amber.lua")
+
 amber.setup({
-  {
-    "andrew-bierman/rex-ledger",
-    main = "rex_ledger",
-    version = "^0.2.0",
-    opts = { key = "ctrl+alt+h" },
+  plugins = {
+    {
+      "andrew-bierman/rex-ledger",
+      main = "rex_ledger",
+      version = "^0.2.0",
+      opts = { key = "ctrl+alt+h" },
+    },
   },
 })
 ```
+
+If you installed Amber with Homebrew, replace the `dofile` path with the path printed by `brew info amber-rex` (for example `/opt/homebrew/opt/amber-rex/libexec/amber.lua`). If your `init.lua` already loads `amber` earlier, omit the `local amber = ...` line.
 
 Then verify, reload, and source the shell hook in `~/.bashrc` (point it at your Amber plugin checkout, e.g. `~/.local/share/rex/amber/plugins/rex-ledger/hooks/ledger.sh`):
 
