@@ -308,7 +308,6 @@ Notes from past reviews are in [docs/history/](docs/history/).
 - [rex-blocks](https://github.com/andrew-bierman/rex-blocks): command blocks in a small terminal UI next to the pane. Its docs describe reading this ledger's JSONL format; that is not tested from this repo.
 - [rex-composer](https://github.com/andrew-bierman/rex-composer): a multi-line input editor that sends what you write to the pane.
 - [rex-status](https://github.com/andrew-bierman/rex-status): wrappers that make long-running dev tools report progress to your Rex tab.
-- [rex-broadcast](https://github.com/andrew-bierman/rex-broadcast): sends text or a command to several panes at once.
 - [rex-worktree-ops](https://github.com/andrew-bierman/rex-worktree-ops): gives each git worktree its own ports, database name and Redis namespace.
 - [rex-fleet](https://github.com/andrew-bierman/rex-fleet): runs one command on your Rex hosts at once.
 - [rex-markdown](https://github.com/andrew-bierman/rex-markdown): shows a Markdown file in a split and keeps it updated.
