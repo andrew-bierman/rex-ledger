@@ -10,13 +10,7 @@ Needs Rex `1.0.1+`, Bash `5.0+` and Git. Tested on Linux with Bash 5.3; zsh is u
 
 ### With Amber (recommended)
 
-Install with [Amber](https://github.com/rawnly/amber):
-
-```sh
-amber install andrew-bierman/rex-ledger
-```
-
-Add `rex-ledger` to your `~/.config/rex/init.lua` (specify `main = "rex_ledger"` because the Lua module uses an underscore):
+Add `rex-ledger` to `~/.config/rex/init.lua` using [Amber](https://github.com/rawnly/amber) (set `main = "rex_ledger"` because the Lua module uses an underscore):
 
 ```lua
 local amber = dofile(os.getenv("HOME") .. "/.local/share/rex/amber/amber.lua")
@@ -33,18 +27,26 @@ amber.setup({
 })
 ```
 
-If you installed Amber with Homebrew, replace the `dofile` path with the path printed by `brew info amber-rex` (for example `/opt/homebrew/opt/amber-rex/libexec/amber.lua`). If your `init.lua` already loads `amber` earlier, omit the `local amber = ...` line.
+If you installed Amber with Homebrew, replace the `dofile` path with the path printed by `brew info amber-rex` (for example `/opt/homebrew/opt/amber-rex/libexec/amber.lua`). If your `init.lua` already loads `amber`, omit the `local amber = ...` line.
 
-Verify, reload, and source the shell hook in `~/.bashrc`:
+Reload Rex so it reads the plugin spec, install `rex-ledger`, then verify the config:
 
 ```sh
-rex config check && rex config reload
+rex config reload
+amber install andrew-bierman/rex-ledger
+rex config check
 ```
 
-Add to `~/.bashrc` and open a new pane (optional for output snippets: run `rex do ~/.local/share/rex/amber/plugins/rex-ledger/recorder.lua --all`):
+Add the shell hook to `~/.bashrc` and open a new pane:
 
 ```sh
-source ~/.local/share/rex/amber/plugins/rex-ledger/hooks/ledger.sh
+source "${XDG_DATA_HOME:-$HOME/.local/share}/rex/plugins/andrew-bierman/rex-ledger/hooks/ledger.sh"
+```
+
+To capture command output snippets as well, start the recorder:
+
+```sh
+rex do "${XDG_DATA_HOME:-$HOME/.local/share}/rex/plugins/andrew-bierman/rex-ledger/recorder.lua" --all
 ```
 
 <details>
@@ -72,9 +74,9 @@ Open the palette, run `ledger_search` (or press `ctrl+alt+h`), pick the command 
 
 The ledger stores what you type. Treat `~/.local/share/rex-ledger` like your shell history.
 
-- **What is recorded:** commands from interactive shells that source `hooks/ledger.sh` (plus the scrollback tail when the recorder is running). Best-effort redaction covers common token, password, and header patterns ([docs/REDACTION.md](docs/REDACTION.md)).
-- **What is skipped by default:** lines with a leading space (`HISTCONTROL=ignorespace`/`ignoreboth`), duplicates dropped by `ignoredups`, and commands/directories listed in `REX_LEDGER_IGNORE_CMDS` / `REX_LEDGER_IGNORE_DIRS`.
-- **Where the data lives:** `~/.local/share/rex-ledger` (mode `700` dir, `600` files). Use `ledger_forget` or `ledger_prune` to remove entries.
+- **What is recorded:** commands from interactive shells that source `hooks/ledger.sh`, plus the scrollback tail when the recorder is running. Best-effort redaction covers common token, password, and header patterns ([docs/REDACTION.md](docs/REDACTION.md)).
+- **What is skipped by default:** lines with a leading space (`HISTCONTROL=ignorespace` or `ignoreboth`), duplicates dropped by `ignoredups`, and commands or directories listed in `REX_LEDGER_IGNORE_CMDS` or `REX_LEDGER_IGNORE_DIRS`.
+- **Where the data lives:** `~/.local/share/rex-ledger` (mode `700` directory, `600` files). Use `ledger_forget` or `ledger_prune` to remove entries.
 
 ## More
 

@@ -34,7 +34,7 @@ The release owner in `rxl-aqlu` confirms the distribution ref after the required
 
 1. From the fresh checkout, record `git rev-parse HEAD`. Run the preflight commands in step 1, including full, restart-only and blank-Enter smoke.
 2. Record the Rex build, API revision, Bash version and result printed by the smoke runs. Full smoke installs the plugin in the disposable config, checks and reloads it, verifies all seven actions and retrieves the first snippet. Record the shared command ID from `ledger_list` and `ledger_output` and the exact output line `ledger-snippet-check`. Record that each run leaves zero sessions and that the stopped socket refuses CLI connections. Keep host details, paths and raw recorder data in the private rig.
-3. If an approved isolated Rex client is available, use the [first-snippet palette flow](../README.md#record-and-find-your-first-snippet) there and record the result and command ID.
+3. If an approved isolated Rex client is available, use the [first-snippet palette flow](../README.md#try-it) there and record the result and command ID.
 
 Once Andrew confirms the source revision, users with an existing plugin clone can fetch it and check out the approved SHA. Replace `VERIFIED_SHA` with the recorded release SHA.
 

@@ -4,13 +4,13 @@
 
 ## What ships today
 
-The interactive Bash hook records command lines, working directories, exits, durations and Rex pane identifiers as local JSONL. The Ledger palette searches those records and can put a command on a prompt, run it after confirmation, jump to a live pane or show its output. The separately started recorder captures output at prompt boundaries. [Actions](../README.md#actions) · [Configuration](../README.md#configuration)
+The interactive Bash hook records command lines, working directories, exits, durations and Rex pane identifiers as local JSONL. The Ledger palette searches those records and can put a command on a prompt, run it after confirmation, jump to a live pane or show its output. The separately started recorder captures output at prompt boundaries. [Actions](REFERENCE.md#actions) · [Configuration](REFERENCE.md#configuration)
 
-Records depend on shell history eligibility and the hook being loaded. Output depends on a listening recorder and is limited to the tail of scrollback, 4,000 bytes by default. Commands completed while the recorder is down keep their command rows. Capture resumes for new commands after the recorder restarts. Redaction is best effort. The current compatibility evidence covers Bash 5.3 on Linux and macOS. The tests exercise the palette logic with a stubbed picker. [Limitations](../README.md#limitations-and-what-is-untested) · [Secrets and privacy](../README.md#secrets-and-privacy) · [Recorder recovery](https://github.com/andrew-bierman/rex-ledger/pull/6)
+Records depend on shell history eligibility and the hook being loaded. Output depends on a listening recorder and is limited to the tail of scrollback, 4,000 bytes by default. Commands completed while the recorder is down keep their command rows. Capture resumes for new commands after the recorder restarts. Redaction is best effort. The current compatibility evidence covers Bash 5.3 on Linux and macOS. The tests exercise the palette logic with a stubbed picker. [Limitations](LIMITATIONS.md) · [Secrets and privacy](../README.md#secrets-and-privacy) · [Recorder recovery](https://github.com/andrew-bierman/rex-ledger/pull/6)
 
 ## First snippet
 
-Follow [Install](../README.md#install) and [Record and find your first snippet](../README.md#record-and-find-your-first-snippet). Use a fresh interactive Bash pane, load the Ledger hook and wait for the recorder to report `listening`. Run:
+Follow [Install](../README.md#install) and [Try it](../README.md#try-it). Use a fresh interactive Bash pane, load the Ledger hook and wait for the recorder to report `listening`. Run:
 
 ```sh
 printf '%s\n' ledger-snippet-check
