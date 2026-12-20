@@ -4,6 +4,8 @@ A searchable history of every command you run in Rex: which pane ran it, in what
 
 Shell history forgets all of that. `rex-ledger` keeps it.
 
+![rex-ledger recording and inspecting command history in Rex](docs/screenshot.png)
+
 ## Install
 
 Needs Rex `1.0.1+`, Bash `5.0+` and Git. Tested on Linux with Bash 5.3; zsh is untested.
