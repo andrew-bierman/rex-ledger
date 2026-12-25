@@ -1,5 +1,7 @@
 # Releasing Rex Ledger
 
+Tags and GitHub releases are automatic: see [Releasing](../CONTRIBUTING.md#releasing). The steps below cover verification, install and recovery.
+
 Rex Ledger currently ships as a source-installed Rex plugin. Install it from the Git checkout described in the [README](../README.md#install). The 2026-12-07 repository check found zero tags or GitHub releases. The [CI workflow](../.github/workflows/ci.yml) runs luacheck, the Bash checks and the isolated Rex suite (`scripts/e2e`) on PRs and pushes to `main`. The repository provides no Apple or TestFlight distribution workflow.
 
 ## 1. Verify and merge the release candidate
