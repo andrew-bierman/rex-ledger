@@ -8,6 +8,7 @@
 local M = {}
 
 local DAY = 86400
+local MAX_DAYS = 36500 -- keeps every date in four-digit years
 
 local function day_of(ts) return os.date("%Y-%m-%d", ts) end
 
@@ -18,7 +19,25 @@ function M.path(cfg, kind, day) return string.format("%s/%s/%s.jsonl", cfg.dir, 
 -- process running this code.
 local function day_names(days, now)
   local out = {}
-  for i = -1, days + 1 do out[#out + 1] = day_of(now - i * DAY) end
+  -- Step from noon: 24 hours before 00:30 can be two dates ago when the clocks
+  -- changed in between.
+  local t = os.date("*t", now)
+  for i = -1, days + 1 do
+    out[#out + 1] = day_of(os.time({ year = t.year, month = t.month, day = t.day - i, hour = 12 }))
+  end
+  return out
+end
+
+-- window_days: the days to read for a search, newest first. A long window goes
+-- by the files that exist instead of probing every date.
+local function window_days(cfg, days, now)
+  if days <= 60 then return day_names(days, now) end
+  local oldest = day_of(now - (math.min(days, MAX_DAYS) + 1) * DAY)
+  local out = {}
+  for _, day in ipairs(M.list_days(cfg, "commands")) do
+    if day >= oldest then out[#out + 1] = day end
+  end
+  table.sort(out, function(a, b) return a > b end)
   return out
 end
 
@@ -59,7 +78,8 @@ local function contains(hay, needle) return hay:lower():find(needle, 1, true) ~=
 -- search returns command records, newest first, and the number of unreadable
 -- lines it skipped in the day files it read.
 -- filter: query (substring of command or cwd), days, limit, failed, actor,
--- session, unique (keep only the newest of identical command+cwd).
+-- session (plus blocks, a set of block ids that also count as that session),
+-- unique (keep only the newest of identical command+cwd).
 function M.search(cfg, filter)
   filter = filter or {}
   local days = filter.days or cfg.days
@@ -68,7 +88,7 @@ function M.search(cfg, filter)
   local since = (now - days * DAY) * 1000
   local query = filter.query and filter.query ~= "" and filter.query:lower() or nil
   local seen, out, skipped = {}, {}, 0
-  for _, day in ipairs(day_names(days, now)) do
+  for _, day in ipairs(window_days(cfg, days, now)) do
     local recs, bad = read_file(M.path(cfg, "commands", day), day)
     skipped = skipped + bad
     table.sort(recs, function(a, b) return (a.ts or 0) > (b.ts or 0) end)
@@ -76,7 +96,8 @@ function M.search(cfg, filter)
       local keep = r.kind == "command" and type(r.cmd) == "string" and (r.ts or 0) >= since
       if keep and filter.failed and (r.exit or 0) == 0 then keep = false end
       if keep and filter.actor and r.actor ~= filter.actor then keep = false end
-      if keep and filter.session and r.session ~= filter.session then keep = false end
+      if keep and filter.session and r.session ~= filter.session
+        and not (filter.blocks and r.block and filter.blocks[r.block]) then keep = false end
       if keep and query and not (contains(r.cmd, query) or contains(r.cwd or "", query)) then keep = false end
       if keep and filter.unique then
         local key = r.cmd .. "\0" .. (r.cwd or "")
@@ -91,9 +112,11 @@ function M.search(cfg, filter)
   return out, skipped
 end
 
--- find returns the command record with this id, or nil.
-function M.find(cfg, id, days)
-  for _, day in ipairs(day_names(days or cfg.days, os.time())) do
+-- find returns the command record with this id, however old, or nil.
+function M.find(cfg, id)
+  local days = M.list_days(cfg, "commands")
+  table.sort(days, function(a, b) return a > b end)
+  for _, day in ipairs(days) do
     for _, r in ipairs(read_file(M.path(cfg, "commands", day), day)) do
       if r.kind == "command" and r.id == id then return r end
     end
@@ -170,7 +193,7 @@ function M.prune(cfg)
   local now = os.time()
   local res = { commands = 0, snippets = 0, view = 0 }
   for kind, days in pairs({ commands = cfg.retention_days, snippets = cfg.snippet_retention_days }) do
-    days = tonumber(days) or 0
+    days = math.min(tonumber(days) or 0, MAX_DAYS)
     if days > 0 then
       local cutoff = day_of(now - days * DAY)
       for _, day in ipairs(M.list_days(cfg, kind)) do
@@ -180,6 +203,11 @@ function M.prune(cfg)
   end
   res.view = M.clean_view(cfg)
   return res
+end
+
+-- view_path is the file the output action shows for a command.
+function M.view_path(cfg, id)
+  return cfg.view_dir .. "/" .. id:gsub("[^%w%.%-_]", "_") .. ".txt"
 end
 
 -- clean_view deletes files older than a day from the output view directory
@@ -194,144 +222,184 @@ function M.clean_view(cfg)
   return n
 end
 
+-- read_from returns the bytes of a file from a 0-based offset ("" when it is gone).
+local function read_from(path, offset)
+  local f = io.open(path, "r")
+  if not f then return "" end
+  f:seek("set", offset)
+  local data = f:read("*a") or ""
+  f:close()
+  return data
+end
+
 -- rewrite_without drops the lines of a day file for which drop(rec) is true
 -- and returns how many it dropped. Lines that do not parse are always kept.
 -- The file is rewritten next to the original and renamed over it; with dry
--- nothing is written.
+-- nothing is written. Raises, leaving the original alone, when any step fails.
 local function rewrite_without(path, drop, dry)
-  local f = io.open(path, "r")
-  local data = f and f:read("*a") or ""
-  if f then f:close() end
+  local data = read_from(path, 0)
+  local complete = data:match("^.*()\n") or 0 -- a partial last line is copied below
   local keep, dropped = {}, 0
-  for line in data:gmatch("[^\n]+") do
+  for line in data:sub(1, complete):gmatch("[^\n]+") do
     local rec = decode(line)
     if rec and drop(rec) then
       dropped = dropped + 1
     else
-      keep[#keep + 1] = line
+      keep[#keep + 1] = line .. "\n"
     end
   end
-  if dropped > 0 and not dry then
-    local tmp = path .. ".tmp"
-    local out = assert(io.open(tmp, "w"))
-    if #keep > 0 then out:write(table.concat(keep, "\n") .. "\n") end
-    out:close()
-    rex.exec({ "chmod", "600", tmp })
-    os.rename(tmp, path)
+  if dropped == 0 or dry then return dropped end
+  local tmp = path .. ".tmp"
+  local function step(ok, err)
+    if ok then return ok end
+    os.remove(tmp)
+    error("rex-ledger: cannot rewrite " .. path .. ", left as it was: " .. tostring(err), 0)
   end
+  local out = step(io.open(tmp, "w"))
+  local mode, merr = rex.exec({ "chmod", "600", tmp })
+  step(mode and mode.ok, merr or (mode and mode.stderr))
+  step(out:write(table.concat(keep)))
+  -- Rows that shells appended since the read. One written between this read and
+  -- the rename is still lost; closing that gap needs a lock the hook takes too.
+  step(out:write(read_from(path, complete)))
+  step(out:close())
+  step(os.rename(tmp, path))
   return dropped
 end
 
--- forget removes ledger entries and their snippets. `match(rec)` picks command
--- records; opts.all removes every day file. With opts.dry only counts.
--- A shell appending while a file is rewritten can lose one line (documented
--- in the README).
+-- forget removes ledger entries, their snippets and any file the output action
+-- wrote for them. `match(rec)` picks command records; opts.all removes every
+-- day file. With opts.dry only counts. Returns the counts and the set of
+-- command ids matched (empty with opts.all).
 function M.forget(cfg, match, opts)
   opts = opts or {}
   local res = { commands = 0, snippets = 0, files = 0 }
   local ids = {}
   local function drop_command(rec)
-    if rec.kind == "command" and match(rec) then
+    if rec.kind == "command" and rec.id and match(rec) then
       ids[rec.id] = true
       return true
     end
     return false
   end
   local function drop_snippet(rec)
-    return rec.kind == "snippet" and ids[rec.cmd_id] == true
+    return rec.kind == "snippet" and rec.cmd_id ~= nil and ids[rec.cmd_id] == true
   end
-  for _, day in ipairs(M.list_days(cfg, "commands")) do
-    local path = M.path(cfg, "commands", day)
-    if opts.all then
-      res.commands = res.commands + M.count_lines(path)
-      res.files = res.files + 1
-      if not opts.dry then os.remove(path) end
-    else
-      local dropped = rewrite_without(path, drop_command, opts.dry)
+  for _, kind in ipairs({ "commands", "snippets" }) do -- in this order: ids come from commands
+    local drop = kind == "commands" and drop_command or drop_snippet
+    for _, day in ipairs(M.list_days(cfg, kind)) do
+      local path = M.path(cfg, kind, day)
+      local dropped
+      if opts.all then
+        dropped = M.count_lines(path)
+        if not opts.dry then
+          local ok, err = os.remove(path)
+          if not ok then error("rex-ledger: cannot delete " .. path .. ": " .. tostring(err), 0) end
+        end
+      else
+        dropped = rewrite_without(path, drop, opts.dry)
+      end
       if dropped > 0 then
-        res.commands = res.commands + dropped
+        res[kind] = res[kind] + dropped
         res.files = res.files + 1
       end
     end
   end
-  for _, day in ipairs(M.list_days(cfg, "snippets")) do
-    local path = M.path(cfg, "snippets", day)
+  if not opts.dry then
     if opts.all then
-      res.snippets = res.snippets + M.count_lines(path)
-      res.files = res.files + 1
-      if not opts.dry then os.remove(path) end
+      rex.exec({ "find", cfg.view_dir, "-maxdepth", "1", "-type", "f", "-name", "*.txt", "-delete" })
     else
-      res.snippets = res.snippets + rewrite_without(path, drop_snippet, opts.dry)
+      for id in pairs(ids) do os.remove(M.view_path(cfg, id)) end
     end
   end
-  return res
+  return res, ids
 end
 
 -- append writes one record as one line, in one write call.
 function M.append(cfg, kind, day, record)
-  local f, err = io.open(M.path(cfg, kind, day), "a")
-  if not f then return nil, err end
   -- docs: reference/lua rex.json.encode
   local line, eerr = rex.json.encode(record)
-  if not line then
-    f:close()
-    return nil, eerr
-  end
-  f:write(line .. "\n")
-  f:close()
+  if not line then return nil, eerr end
+  local f, err = io.open(M.path(cfg, kind, day), "a")
+  if not f then return nil, err end
+  local wrote, werr = f:write(line .. "\n")
+  local closed, cerr = f:close()
+  if not wrote then return nil, werr end
+  if not closed then return nil, cerr end
   return true
 end
 
 -- Poller: returns command records that appeared in the day files since the
 -- last poll. A file that exists when the poller is created is read from its
 -- current end; a file that appears later is read from the start.
+--
+-- ledger_forget rewrites day files, which moves everything after the deleted
+-- rows. The file size cannot show that (new rows may already make up for the
+-- old ones), so the poller remembers the last line it read and checks that it
+-- is still in front of the offset. When it is not, the file is read again and
+-- only commands that ended after the newest one seen are returned.
 local Poller = {}
 Poller.__index = Poller
 
-local function size_of(path)
-  local f = io.open(path, "r")
-  if not f then return nil end
-  local n = f:seek("end")
-  f:close()
-  return n
+local function end_ms(rec) return (rec.ts or 0) + (rec.dur_ms or 0) end
+
+-- Last whole line of data, with its newline ("" when there is none).
+local function last_line(data)
+  local stop = data:match("^.*()\n")
+  if not stop then return "" end
+  local start = data:sub(1, stop - 1):match("^.*()\n") or 0
+  return data:sub(start + 1, stop)
 end
 
 function M.poller(cfg)
-  local self = setmetatable({ cfg = cfg, offsets = {} }, Poller)
+  -- newest starts from the rows already there, not from os.time: its whole
+  -- seconds cannot tell a command just before the start from one just after.
+  local self = setmetatable({ cfg = cfg, seen = {}, newest = 0 }, Poller)
   for _, day in ipairs(day_names(1, os.time())) do
     local path = M.path(cfg, "commands", day)
-    local n = size_of(path)
-    if n then self.offsets[path] = n end
+    local data = read_from(path, 0)
+    if data ~= "" then
+      self.seen[path] = { offset = data:match("^.*()\n") or 0, line = last_line(data) }
+      for line in data:gmatch("[^\n]+") do
+        local rec = decode(line)
+        if rec and rec.kind == "command" then self.newest = math.max(self.newest, end_ms(rec)) end
+      end
+    end
   end
   return self
 end
 
 function Poller:poll()
   local out = {}
+  local newest = self.newest
   for _, day in ipairs(day_names(1, os.time())) do
     local path = M.path(self.cfg, "commands", day)
-    local f = io.open(path, "r")
-    if f then
-      local offset = self.offsets[path] or 0
-      local size = f:seek("end")
-      if size < offset then offset = 0 end
-      f:seek("set", offset)
-      local data = f:read("*a") or ""
-      f:close()
-      -- Only whole lines; a partial last line is picked up next time.
-      local last = data:match("^.*()\n")
-      if last then
-        self.offsets[path] = offset + last
-        for line in data:sub(1, last):gmatch("[^\n]+") do
-          local rec = decode(line)
-          if rec and rec.kind == "command" then
-            rec._day = day
-            out[#out + 1] = rec
-          end
+    local seen = self.seen[path] or { offset = 0, line = "" }
+    local data = read_from(path, seen.offset - #seen.line)
+    local rewritten = data:sub(1, #seen.line) ~= seen.line
+    if rewritten then
+      data = read_from(path, 0)
+      seen = { offset = 0, line = "" }
+    else
+      data = data:sub(#seen.line + 1)
+    end
+    -- Only whole lines; a partial last line is picked up next time.
+    local last = data:match("^.*()\n")
+    if last then
+      self.seen[path] = { offset = seen.offset + last, line = last_line(data) }
+      for line in data:sub(1, last):gmatch("[^\n]+") do
+        local rec = decode(line)
+        if rec and rec.kind == "command" and rec.id and not (rewritten and end_ms(rec) <= self.newest) then
+          rec._day = day
+          out[#out + 1] = rec
+          newest = math.max(newest, end_ms(rec))
         end
       end
+    elseif rewritten then
+      self.seen[path] = nil
     end
   end
+  self.newest = newest
   return out
 end
 

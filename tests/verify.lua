@@ -171,7 +171,7 @@ elseif phase == "actions" then
   local aout = after and rex.invoke("ledger_output", { id = after.id })
   check("recorder restart: later commands still get snippets", aout and aout.text and aout.text:find("after-restart", 1, true))
   local fm = one("echo forget-me")
-  local dry = rex.invoke("ledger_forget", { id = fm.id, confirm = false })
+  local dry
   do
     local real = rex.ui.pick
     rex.ui.pick = function() return "no" end
@@ -225,12 +225,12 @@ elseif phase == "actions" then
   -- The snippet redactor covers what the hook covers.
   do
     local redact = require("rex_ledger.redact")
-    for _, t in ipairs({ "mysql -u r -pZZSECRET db", "MYSQL -PZZSECRET db", "sshpass -p ZZSECRET ssh h",
+    for _, t in ipairs({ "mysql -u r -pZZSECRET db", "MYSQL -pZZSECRET db", "sshpass -p ZZSECRET ssh h",
       "curl -s -u u:ZZSECRET http://h", "tool --password ZZSECRET x", "tool --api-key ZZSECRET x",
       "GHP_abcdefghijklmnopqrstuvwxyz0123",
       "$ echo mysql -pZZSECRET db\nmysql -pZZSECRET db\n$ curl -u u:ZZSECRET h\ncurl -u u:ZZSECRET h" }) do
-      local out = redact.redact(t)
-      check("redact.lua: " .. t, not out:find("ZZSECRET", 1, true) and not out:find("abcdefghijkl", 1, true), out)
+      local red = redact.redact(t)
+      check("redact.lua: " .. t, not red:find("ZZSECRET", 1, true) and not red:find("abcdefghijkl", 1, true), red)
     end
   end
 

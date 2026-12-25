@@ -1,12 +1,12 @@
 # Releasing Rex Ledger
 
-Rex Ledger currently ships as a source-installed Rex plugin. Install it from the Git checkout described in the [README](../README.md#install). The 2026-12-07 repository check found zero tags or GitHub releases. The tracked [Release checks workflow](../.github/workflows/release-checks.yml) runs Bash checks on PRs and pushes to `main`. The repository provides no Apple or TestFlight distribution workflow.
+Rex Ledger currently ships as a source-installed Rex plugin. Install it from the Git checkout described in the [README](../README.md#install). The 2026-12-07 repository check found zero tags or GitHub releases. The [CI workflow](../.github/workflows/ci.yml) runs luacheck, the Bash checks and the isolated Rex suite (`scripts/e2e`) on PRs and pushes to `main`. The repository provides no Apple or TestFlight distribution workflow.
 
 ## 1. Verify and merge the release candidate
 
 The publisher prepares the private PR with the verified onboarding change, roadmap and runbook. Include any further fix the [launch queue](ROADMAP.md#launch-order) identifies as required.
 
-1. Run the following from the candidate checkout with a disposable SSD-backed test home, Bash 5 and Python 3.9+. Put a Rex build that supports `rex server run --no-fs` on `PATH`. Full smoke passed on Linux with Rex 1.0.2-preview.1 (API 37). The workflow runs the syntax and hook commands. The isolated Rex checks run locally.
+1. Run the following from the candidate checkout with a disposable SSD-backed test home, Bash 5 and Python 3.9+. Put a Rex build that supports `rex server run --no-fs` on `PATH`. Full smoke passed on Linux with Rex 1.0.2-preview.1 (API 37). The workflow runs the syntax, hook and `scripts/e2e` commands. The `--restart-only` and `--blank-enter-only` modes run locally.
 
    ```sh
    rex server run --no-fs --help
@@ -19,7 +19,7 @@ The publisher prepares the private PR with the verified onboarding change, roadm
    env -u TMPDIR bash tests/smoke.sh --blank-enter-only
    ```
 
-2. Check the PR's latest head and its CI. Require a successful `hook` job from `Release checks` and any other required checks. Repeat after a head update. A green baseline run establishes the baseline revision's status.
+2. Check the PR's latest head and its CI. Require successful `hook` and `factory-proof` jobs from `CI` and any other required checks. Repeat after a head update. A green baseline run establishes the baseline revision's status.
 
    ```sh
    gh pr view PR_NUMBER --json headRefOid,mergeStateStatus,reviewDecision

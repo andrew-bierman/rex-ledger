@@ -11,13 +11,19 @@ local M = {}
 local TERMINAL = "com.superlogical.terminal"
 local BLOB_MAX = 983040 -- largest max_bytes blob_read accepts (960 KiB)
 
--- Start of the last line that contains `needle` (plain match), or nil.
+-- Bytes read before the wanted tail, so the redactor sees the start of a
+-- secret that the cut would split.
+local LOOKBACK = 4096
+
+-- Start of the last line where `needle` was typed, or nil. The command ends
+-- its prompt line, or a right-hand prompt follows after a gap; output that
+-- only mentions it ("make: done") does not count.
 local function last_line_with(text, needle)
   local from, found = 1, nil
   while true do
-    local s = text:find(needle, from, true)
+    local s, e = text:find(needle, from, true)
     if not s then break end
-    found = s
+    if text:find("^%s*\n", e + 1) or text:find("^%s*$", e + 1) or text:find("^  ", e + 1) then found = s end
     from = s + 1
   end
   if not found then return nil end
@@ -48,7 +54,7 @@ function M.tail(session_id, block_id, max_bytes, cmd, transform)
     -- `rex api describe com.superlogical.terminal.blob_read`: offset counts raw
     -- bytes, but max_bytes counts the JSON-encoded reply (a newline costs two),
     -- so ask for the largest reply and keep reading until eof.
-    local offset = math.max(0, total - max_bytes)
+    local offset = math.max(0, total - max_bytes - LOOKBACK)
     local parts = {}
     for _ = 1, 4 do
       local blob, berr = rex.call(TERMINAL .. ".blob_read", {
@@ -64,10 +70,16 @@ function M.tail(session_id, block_id, max_bytes, cmd, transform)
     end
     text = table.concat(parts)
     truncated = true
-    -- The cut can land inside a UTF-8 character or a line.
-    text = text:gsub("^[\128-\191]+", ""):gsub("^[^\n]*\n", "", 1)
   end
   if transform then text = transform(text) end
+  if truncated then
+    text = text:sub(-max_bytes)
+    -- The cut can land inside a UTF-8 character or a line. Drop the partial
+    -- line, unless it is most of what there is (one very long line).
+    text = text:gsub("^[\128-\191]+", "")
+    local whole = text:gsub("^[^\n]*\n", "", 1)
+    if #whole * 2 >= #text then text = whole end
+  end
   local anchored = false
   local first_line = cmd and cmd:match("^[^\n]*")
   if first_line and #first_line >= 3 then

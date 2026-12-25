@@ -104,6 +104,62 @@ printf '%s\n' 'echo ZZ-9999-ZZ' 'exit' | run_shell extra 'export REX_LEDGER_REDA
 (echo )ZZ-[0-9]+-ZZ"'
 check "REX_LEDGER_REDACT_EXTRA pattern applies" '[[ $(cmds_of "$BASE/extra/data") == *"echo [REDACTED]"* ]]' "$(cmds_of "$BASE/extra/data")"
 
+echo "== redaction shapes (each holds LEAK where the secret is)"
+cat >"$BASE/shapes" <<'SHAPES'
+tool --api-key=LEAK x
+curl -H "X-Api-Key: LEAK" http://h
+export TOKEN=$'LEAK'
+redis-cli -u redis://:LEAK@host
+export PASSWORD=ab'LEAK'
+export PASSWORD="a\"LEAK"
+export PASSWORD=one\ LEAK
+curl -u 'user:one LEAK' http://h
+curl --user u:LEAK http://h
+mysql -p'one LEAK' db
+mysql -pLEAK -P3306 db
+git clone https://u:p@LEAK@host/r
+tool --password 'one LEAK' x
+API_KEY="LEAK never closed
+SHAPES
+redact_lines() { # redact_lines FILE: the hook's redactor over each line
+  REX_LEDGER_DIR=$BASE/shapes-data HISTFILE=/dev/null bash --rcfile <(printf 'source %q\n' "$ROOT/hooks/ledger.sh") -ic \
+    'while IFS= read -r l; do __rl_redact "$l"; printf "%s\n" "$REPLY"; done <"$1"' _ "$1" 2>/dev/null
+}
+C=$(redact_lines "$BASE/shapes")
+check "every line came back" '[ "$(wc -l <<<"$C")" = "$(wc -l <"$BASE/shapes")" ]' "$C"
+check "no shape leaks" '[[ $C != *LEAK* ]]' "$(grep LEAK <<<"$C")"
+printf '%s\n' 'git checkout task-implementation-notes' 'curl -d "token=x" http://keep "y"' 'echo TOKEN=$VAR' >"$BASE/plain"
+C=$(redact_lines "$BASE/plain")
+check "ordinary words are left alone" '[[ $C == *"task-implementation-notes"* && $C == *"http://keep \"y\""* && $C == *"TOKEN=\$VAR"* ]]' "$C"
+printf 'echo %s\n' "$(printf 'QUJD%.0s' $(seq 1 4000))" >"$BASE/long"
+t0=${EPOCHREALTIME/[.,]/}; redact_lines "$BASE/long" >/dev/null; t1=${EPOCHREALTIME/[.,]/}
+check "a 16 KB token is redacted in under 2 s" '[ $((t1 - t0)) -lt 2000000 ]' "$((t1 - t0)) us"
+printf 'export PASSWORD="LEAK%s"\nexit\n' "$(printf 'z%.0s' $(seq 1 17000))" | run_shell bigsecret ''
+check "a secret longer than the first cut does not leak" '[[ $(cmds_of "$BASE/bigsecret/data") == *PASSWORD=* && $(cmds_of "$BASE/bigsecret/data") != *LEAK* ]]'
+
+echo "== the user's shell is left alone"
+printf '%s\n' 'read' 'typed' 'echo "reply=$REPLY"' '[[ abc =~ b ]]' 'echo "match=${BASH_REMATCH[0]}"' \
+  'echo x y' 'echo "last=$_"' 'exit' | run_shell vars ''
+MATCH_WANT=b
+[ "${BASH_VERSINFO[0]}${BASH_VERSINFO[1]}" = 50 ] && MATCH_WANT= # read-only there: cannot be put back
+check "REPLY, BASH_REMATCH and \$_ survive the hook" \
+  'grep -q "^reply=typed" "$BASE/vars/out" && grep -q "^match=$MATCH_WANT" "$BASE/vars/out" && grep -q "^last=y" "$BASE/vars/out"' "$(tail -n 20 "$BASE/vars/out")"
+printf '%s\n' 'echo semi' 'exit' | run_shell semi 'PROMPT_COMMAND="true;"'
+check "string PROMPT_COMMAND ending in ;" '[[ $(cmds_of "$BASE/semi/data") == *"echo semi"* ]] && ! grep -q "syntax error" "$BASE/semi/out"'
+printf '%s\n' 'PROMPT_COMMAND="$PROMPT_COMMAND; true"' 'echo one' 'echo two' 'exit' | run_shell late 'PROMPT_COMMAND="true"'
+check "PROMPT_COMMAND extended after the hook: a warning, no wrong records" \
+  '[[ $(cmds_of "$BASE/late/data") != *old2* ]] && [ "$(grep -c "Source it last" "$BASE/late/out")" = 1 ]' "$(cmds_of "$BASE/late/data")"
+printf '%s\n' 'rm -rf -- "$REX_LEDGER_DIR"' 'echo again' 'exit' | run_shell gone ''
+check "a deleted data directory comes back quietly" \
+  '[[ $(cmds_of "$BASE/gone/data") == *"echo again"* ]] && ! grep -q "No such file" "$BASE/gone/out"' "$(cat "$BASE/gone/out")"
+printf '%s\n' 'IFS=,' 'pass show x' 'echo kept' 'exit' | run_shell ifs 'export REX_LEDGER_IGNORE_CMDS="pass gpg" CLAUDECODE=1'
+check "a changed IFS keeps the ignore list and agent detection" \
+  '[[ $(cmds_of "$BASE/ifs/data") != *"pass show"* ]] && grep "echo kept" "$BASE"/ifs/data/commands/*.jsonl | grep -q "\"actor\":\"agent\""'
+printf '%s\n' "mkdir -p \"\$REX_LEDGER_DIR/\"\$'a\\e]0;PWNED\\ab \\xc3\\xa9'" "cd \"\$REX_LEDGER_DIR/\"a*" 'exit' |
+  run_shell osc 'export REX_BLOCK=block:fixture'
+check "OSC 7 percent-encodes control and non-ASCII bytes" \
+  'grep -aq "a%1B%5D0%3BPWNED%07b%20%C3%A9" "$BASE/osc/out"' "$(cat -v "$BASE/osc/out")"
+
 echo "== hidden history lines"
 printf '%s\n' ' echo hidden-first' 'echo shown-1' ' export SECRET_TOKEN=sk-live-abc123' ' echo hidden-3' 'echo shown-2' 'echo shown-2' 'exit' |
   run_shell hide 'HISTCONTROL=ignoreboth'
@@ -202,7 +258,7 @@ echo "== unsupported shells"
 printf '%s\n' 'echo nope' 'exit' | run_shell old 'export REX_LEDGER_FAKE_BASH_MAJOR=4'
 check "old bash (simulated): one-line notice, nothing recorded" 'grep -q "too old" "$BASE/old/out" && [ ! -e "$BASE/old/data/commands" ]'
 
-if command -v zsh >/dev/null 2>&1; then
+if zsh -fc : >/dev/null 2>&1; then # a version-manager shim can exist without a zsh
   echo "== zsh"
   run_zsh() {
     local name=$1 extra=${2-} d=$BASE/$1
@@ -253,6 +309,12 @@ assert by_cmd["mkdir -pv a"]["cwd"] == sys.argv[2], by_cmd["mkdir -pv a"]
 assert by_cmd["sleep 1"]["dur_ms"] >= 900, by_cmd["sleep 1"]
 PY'
 
+  printf '%s\n' 'echo nounset' 'exit' | run_zsh zsh-opts 'setopt nounset noclobber'
+  check "zsh: records with nounset and noclobber" '[[ $(cmds_of "$BASE/zsh-opts/data") == *"echo nounset"* ]]' "$(cat "$BASE/zsh-opts/err")"
+  printf '%s\n' "export PASSWORD=ab'LEAK'" "curl -u 'u:one LEAK' h" 'tool --api-key=LEAK x' 'exit' | run_zsh zsh-shapes ''
+  C=$(cmds_of "$BASE/zsh-shapes/data")
+  check "zsh: newer redaction shapes" '[[ $C == *"--api-key=[REDACTED] x"* && $C != *LEAK* ]]' "$C"
+
   printf '%s\n' 'export MY_TOKEN=visible-value' 'exit' | run_zsh zsh-noredact 'export REX_LEDGER_REDACT=0'
   check "zsh: REX_LEDGER_REDACT=0 keeps the text" '[[ $(cmds_of "$BASE/zsh-noredact/data") == *visible-value* ]]'
 
@@ -284,7 +346,7 @@ PY'
     '[ "$n" = 2 ] && [ "$bad" = 0 ] && [ "$longest" -le 4096 ] && [ "$utf" = 0 ]' \
     "n=$n bad=$bad longest=$longest utf=$utf"
 else
-  echo "skip  zsh (not installed)"
+  echo "skip  zsh (no working zsh)"
 fi
 
 echo

@@ -29,18 +29,22 @@ Run from the palette (category "Ledger"), a key, or `rex do NAME k=v`.
 | `ledger_search` | `query`, `days`, `limit`, `failed`, `actor`, `here`, `unique` | Palette picker of recorded commands, newest first. Pick one, then put it on this pane's prompt, run it here (with a confirmation), jump to its pane or show its output. |
 | `ledger_list` | same filters | Matching entries as JSON, plus `skipped` (unreadable lines). No prompt. |
 | `ledger_rerun` | `id`, `enter?`, `confirm?`, `block?`, `force?` | Types the command into a pane without running it. `enter=true` also presses Enter after a confirmation. |
-| `ledger_jump` | `id` | Focuses the block the command ran in. |
+| `ledger_jump` | `id` | Focuses the pane the command ran in. For a pane in another session the result has `other_session: true`: switch to that session to see it. |
 | `ledger_output` | `id`, `view?` | Returns the recorded snippet. `view=true` opens it in a pager window. |
-| `ledger_forget` | `id?`, `query?`, `before_days?`, `all?`, `confirm?` | Deletes matching entries and their snippets after a count and a confirmation. |
+| `ledger_forget` | `id?`, `query?`, `before_days?`, `all?`, `confirm?` | Deletes matching entries, their snippets and any output file `view=true` wrote, after a count and a confirmation. |
 | `ledger_prune` | none | Deletes day files older than the retention settings. |
 
-Filters: `query` matches the command or directory, case-insensitively. `failed=true` keeps non-zero exits. `actor` is `human` or `agent`. `here=true` keeps the current session. `unique` (default true) collapses identical command and directory pairs, keeping the newest.
+Filters: `query` matches the command or directory, case-insensitively. `failed=true` keeps non-zero exits. `actor` is `human` or `agent`. `here=true` keeps the current session (Rex does not tell a shell its session, so commands from panes that are closed by now are left out). `limit` and `days` must be 1 or more. `unique` (default true) collapses identical command and directory pairs, keeping the newest.
 
 ### Re-running a command
 
 `ledger_search` offers **Put on this pane's prompt** (types the command, does not run it) and **Run in this pane...** (asks again, with the full command and both directories on screen, before pressing Enter). `ledger_rerun` only types unless `enter=true`.
 
-Enter is never pressed for commands over 500 bytes, commands with any control character (newline, tab, ESC...), cut commands, or when the pane is not at a shell prompt. Nothing is typed unless the pane's foreground process is a shell (bash, zsh, fish, sh, dash, ksh or nu; the tests only check that a pane running another program is refused, so only bash was exercised); `force=true` overrides that for typing only. The result's `enter_refused` field says why Enter was withheld. The recorded directory is the one the command ended in, not where it started.
+Before Enter, the prompt line is cleared, so text already on it does not run. The pane is checked again after you confirm.
+
+A command with several lines or tabs is pasted, and stays on the prompt until you press Enter. It is refused when the pane is not ready for a bracketed paste. Commands with any other control character (carriage return, ESC...) are never typed, not even with `force=true`.
+
+Enter is never pressed for commands over 500 bytes, commands with any control character (newline, tab, ESC...), cut commands, or when the shell is not waiting at its prompt. That last check uses bracketed paste mode, which Bash 5.1+, zsh and fish turn on while they read a command line; a shell with it switched off only gets the text typed. Nothing is typed unless the pane's foreground process is a shell (bash, zsh, fish, sh, dash, ksh or nu; the tests only check that a pane running another program is refused, so only bash was exercised); `force=true` overrides that for typing only. The result's `enter_refused` field says why Enter was withheld. The recorded directory is the one the command ended in, not where it started.
 
 ## Configuration
 
@@ -70,7 +74,7 @@ All options are optional. Each is set in `setup{}` in `init.lua`, in an environm
 | | env | `REX_LEDGER_OSC7=0` | on | Stop reporting the directory. The recorder then gets no trigger. |
 | | env | `REX_LEDGER_HIDDEN=1` | off | Also record lines kept out of history. |
 
-Set hook variables before sourcing the hook, or in the shell. Set recorder variables in the environment of the `rex do` process.
+Set hook variables before sourcing the hook, or in the shell. Set recorder variables in the environment of the `rex do` process, or pass options as arguments (`ignore_dirs=/a:/b`). A number that is not valid is reported in the log and the default is used. The recorder does not start with a malformed `redact_patterns` entry.
 
 Setting `redact_patterns`, `ignore_dirs` and the like only in `setup{}` protects nothing in snippets, because the recorder never sees `setup{}`. `setup{}` logs a warning for such options. The recorder logs the values it runs with when it starts. Check that line.
 
