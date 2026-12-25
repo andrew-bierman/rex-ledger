@@ -202,10 +202,14 @@ unset __rl_quoted __rl_more __rl_word
 # __rl_redact STRING -> REPLY with secrets replaced by [REDACTED].
 __rl_redact() {
   local s=$1 out m re nc=
+  local -a rematch=()
   if [ "${REX_LEDGER_REDACT-1}" = 0 ]; then REPLY=$s; return 0; fi
   if [ "$__RL_SHELL" = zsh ]; then
     setopt localoptions nocasematch norematchpcre 2>/dev/null
   else
+    # Put back at the end. Never make BASH_REMATCH local instead: before Bash
+    # 5.3, =~ sets the global one, and every match would look empty here.
+    rematch=("${BASH_REMATCH[@]}")
     shopt -q nocasematch && nc=1
     shopt -s nocasematch
   fi
@@ -236,6 +240,8 @@ __rl_redact() {
   done
   if [ "$__RL_SHELL" != zsh ]; then
     if [ -n "$nc" ]; then shopt -s nocasematch; fi
+    # Read-only before Bash 5.1.
+    [ "${BASH_VERSINFO[0]}${BASH_VERSINFO[1]}" = 50 ] || BASH_REMATCH=("${rematch[@]}")
   fi
   REPLY=$s
 }
@@ -367,7 +373,7 @@ __rl_use_bash_preexec=
 __rl_in_prompt=1
 
 __rl_precmd() {
-  local rc=$? REPLY BASH_REMATCH # the user's own values must survive
+  local rc=$? REPLY # the user's own value must survive
   __rl_in_prompt=1
   if [ -n "$__rl_have" ]; then
     __rl_have=

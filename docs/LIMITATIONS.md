@@ -13,7 +13,7 @@ CI runs luacheck, the hook suite, `tests/smoke.sh` and `tests/e2e_rex.sh` with R
 - **Human versus agent is a guess.** Rex events carry no such signal. The hook uses an explicit marker, then `AI_AGENT` or `CLAUDECODE`, else records `human` (`actor_src: default`). Text an agent sends into your pane with `rex send` looks like typing. Commands an agent runs in its own non-interactive shell never reach the hook. This was not observed with a real agent.
 - **Exit code and duration come from the shell**, not from Rex events. `exit` is `$?` of the whole command line.
 - Records exist only for shells that sourced the hook. Remote (ssh) shells write to their own disk.
-- Needs bash 5.0 or later (`EPOCHREALTIME`). The isolated restart check also ran on macOS.
+- Use bash 5.1 or later. The hook loads on 5.0 (it needs `EPOCHREALTIME`), but there it fails five checks in `tests/hook.sh`: after a line kept out of history it can record an older one, and it does not support an array `PROMPT_COMMAND`. The isolated restart check also ran on macOS.
 - `ledger_jump` needs the pane to still exist. Closed panes give an error. For a pane in another session it sets that session's focus but cannot switch your app to it.
 - **Source the hook last.** In plain Bash, commands added to `PROMPT_COMMAND` after it look like typed ones. The hook then prints one warning and records nothing.
 - Plain Bash (without bash-preexec) does not record a line that starts with a subshell, such as `(cd x; make)`, or a backgrounded loop. For `(a); b` the duration covers only `b`.
@@ -31,7 +31,7 @@ CI runs luacheck, the hook suite, `tests/smoke.sh` and `tests/e2e_rex.sh` with R
 - `ledger_jump` into a different session **with an app attached**. The server-side focus is tested.
 - Recorder survival across a **server restart**, **client reconnect** or runs longer than a few minutes. The test only restarts the recorder process itself. `rex config reload` with this recorder is also untested.
 - The **Enter/typing shell allow-list** beyond bash, and the redaction shapes marked untested in [REDACTION.md](REDACTION.md).
-- Coverage spans Rex 0.1.0-preview.22 (API 19), the isolated restart check on preview.25 (API 24), and full isolated smoke on 1.0.2-preview.1 (API 37). The isolated smoke launcher requires `--no-fs`, which preview.22 rejects. Bash coverage is limited to 5.3.
+- Coverage spans Rex 0.1.0-preview.22 (API 19), the isolated restart check on preview.25 (API 24), and full isolated smoke on 1.0.2-preview.1 (API 37). The isolated smoke launcher requires `--no-fs`, which preview.22 rejects. The hook suite passes with Bash 5.1, 5.2 and 5.3 on glibc. On Alpine (musl), Bash splits long writes, so shells that finish long commands at the same moment can garble each other's records.
 - Agent markers other than `AI_AGENT` and `CLAUDECODE`.
 - The old-bash refusal is tested by simulation (`REX_LEDGER_FAKE_BASH_MAJOR`), not on a real bash 3 or 4. The hook suite passes on macOS with Bash 5.3 and uses the system Perl for single-write appends. The isolated Rex smoke suite was also exercised on macOS. Windows remains untested.
 - The bash-preexec case in `tests/hook.sh` needs a copy of `bash-preexec.sh` (set `REX_LEDGER_BASH_PREEXEC`, default `~/.cache/rex-ledger/test/bash-preexec.sh`). It is skipped without one.
