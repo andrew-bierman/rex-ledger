@@ -109,6 +109,174 @@ do
   check("prune: a huge retention keeps today", read(store.path(cfg, "commands", today)) ~= nil)
 end
 
+-- BEGIN store subsystem (store.lua): regression checks.
+do
+  -- A day file over 1 MB: "^.*()\n" raised "pattern/input too complex" (Rex 1.0.1).
+  local cfg = fresh("store-big")
+  local path = store.path(cfg, "commands", today)
+  local parts = {}
+  for i = 1, 5000 do parts[i] = row("big" .. i, "echo " .. string.rep("x", 250), clock - i) end
+  write(path, table.concat(parts))
+  local ok, p = pcall(store.poller, cfg)
+  check("store: a poller starts on a day file over 1 MB", ok, p)
+  local fok, res = pcall(store.forget, cfg, function(r) return r.id == "big7" end)
+  check("store: forget rewrites a day file over 1 MB", fok and res.commands == 1 and store.count_lines(path) == 4999, res)
+  write(path, row("bignew", "echo new", later), "a")
+  local pok, got = pcall(function() return ids(p:poll()) end)
+  check("store: the poller reads on after that rewrite", pok and got == "bignew", got)
+
+  -- One line of 1 MB (garbage after a crash) raised the same error in every search.
+  cfg = fresh("store-longline")
+  path = store.path(cfg, "commands", today)
+  write(path, row("l1", "echo before") .. string.rep("\0", 1100000) .. "\n" .. row("l2", "echo after", later))
+  local sok, recs, skipped = pcall(store.search, cfg, { unique = false })
+  check("store: search skips one unreadable line of 1 MB", sok and ids(recs) == "l2,l1" and skipped == 1, recs)
+  fok, res = pcall(store.forget, cfg, function(r) return r.id == "l1" end)
+  check("store: forget keeps that line and the rows around it",
+    fok and res.commands == 1 and read(path) == string.rep("\0", 1100000) .. "\n" .. row("l2", "echo after", later), res)
+end
+
+do
+  -- Valid JSON with a field of the wrong type must not raise in every reader.
+  local cfg = fresh("store-types")
+  local path = store.path(cfg, "commands", today)
+  local function odd(id, field, json)
+    local line = row(id, "echo odd " .. id):gsub('"' .. field .. '":[^,}]+', '"' .. field .. '":' .. json)
+    assert(line:find('"' .. field .. '":' .. json, 1, true), field)
+    return line
+  end
+  write(path, row("good", "echo good") .. odd("t1", "ts", '"abc"') .. odd("t2", "ts", "true") .. odd("t3", "dur_ms", '"x"')
+    .. odd("t4", "cwd", "5") .. odd("t5", "cwd", "[]") .. odd("t6", "exit", "[]") .. odd("t7", "id", "5"))
+  local ok, recs = pcall(store.search, cfg, { days = 40000, unique = true })
+  check("store: search survives fields of the wrong type", ok and #recs == 8, recs)
+  local bad = {}
+  for _, r in ipairs(ok and recs or {}) do
+    if (r.ts ~= nil and type(r.ts) ~= "number") or (r.dur_ms ~= nil and type(r.dur_ms) ~= "number")
+      or (r.cwd ~= nil and type(r.cwd) ~= "string") or (r.exit ~= nil and type(r.exit) ~= "number")
+      or (r.id ~= nil and type(r.id) ~= "string") then bad[#bad + 1] = tostring(r.cmd) end
+  end
+  check("store: such a field is read as absent", ok and #bad == 0, table.concat(bad, ","))
+  local qok, qrecs = pcall(store.search, cfg, { days = 40000, query = "ODD" })
+  check("store: a query survives them too", qok and #qrecs == 7, qrecs)
+  local pok, perr = pcall(function() return store.poller(cfg):poll() end)
+  check("store: the poller survives them", pok, perr)
+  local before = read(path)
+  local fok, res = pcall(store.forget, cfg, function(r) return r.cmd == "echo odd t7" or r.cmd == "echo odd t1" end)
+  check("store: forget survives them and drops only rows with an id",
+    fok and res.commands == 1 and read(path) == before:gsub('[^\n]*"id":"t1"[^\n]*\n', ""), res)
+end
+
+do
+  -- A day file that is there but cannot be opened is not an empty one.
+  local cfg = fresh("store-unreadable")
+  local path = store.path(cfg, "commands", today)
+  write(path, row("u1", "echo hidden"))
+  rex.exec({ "chmod", "000", path })
+  if read(path) ~= nil then
+    check("store: unreadable day file (not checked: this user can read any file)", true)
+  else
+    local _, skipped = store.search(cfg, {})
+    local ok, err = pcall(store.forget, cfg, function() return true end, { dry = true })
+    check("store: search counts an unreadable day file as skipped", skipped == 1, skipped)
+    check("store: forget says it cannot read a day file", not ok and tostring(err):find("cannot read", 1, true) ~= nil, err)
+  end
+  rex.exec({ "chmod", "600", path })
+  local _, none = store.search(cfg, {})
+  check("store: missing day files are not counted as skipped", none == 0, none)
+
+  -- A whole last record without its newline shows in search, so forget drops it.
+  cfg = fresh("store-tail")
+  path = store.path(cfg, "commands", today)
+  write(path, row("t1", "echo one") .. row("t2", "echo two", later):sub(1, -2))
+  check("store: search shows a last record without a newline", ids((store.search(cfg, {}))) == "t2,t1")
+  local dry = store.forget(cfg, function(r) return r.id == "t2" end, { dry = true })
+  local res = store.forget(cfg, function(r) return r.id == "t2" end)
+  check("store: forget drops a last record without a newline",
+    dry.commands == 1 and res.commands == 1 and read(path) == row("t1", "echo one"), read(path))
+  write(path, row("t3", "echo three", later):sub(1, -2), "a")
+  store.forget(cfg, function(r) return r.id == "t1" end)
+  check("store: and keeps one it was not asked to drop", read(path) == row("t3", "echo three", later):sub(1, -2), read(path))
+
+  -- What a killed rewrite left behind (DAY.jsonl.tmp) holds command lines.
+  cfg = fresh("store-tmp")
+  path = store.path(cfg, "commands", today)
+  local old = store.path(cfg, "commands", "2001-02-03")
+  local snip = store.path(cfg, "snippets", today)
+  write(path, row("a", "echo a"))
+  write(old, row("b", "echo b"))
+  write(path .. ".tmp", row("s", "echo stale"))
+  write(old .. ".tmp", row("s", "echo stale"))
+  write(snip .. ".tmp", "stale\n")
+  cfg.retention_days = 30
+  local pruned = store.prune(cfg)
+  check("prune: removes the leftover of a killed rewrite with its day",
+    pruned.commands == 1 and read(old .. ".tmp") == nil and read(path .. ".tmp") ~= nil and read(path) ~= nil, pruned.commands)
+  check("store: a leftover is not listed as a day", table.concat(store.list_days(cfg, "commands"), ",") == today)
+  local all = store.forget(cfg, nil, { all = true, dry = true })
+  check("forget: a dry run of all leaves the leftovers", all.commands == 1 and read(path .. ".tmp") ~= nil)
+  store.forget(cfg, nil, { all = true })
+  check("forget: all removes the leftovers of killed rewrites",
+    read(path) == nil and read(path .. ".tmp") == nil and read(snip .. ".tmp") == nil)
+end
+
+do
+  -- Coverage: the prune boundary, and bytes that are kept as they are.
+  local cfg = fresh("store-prune-edge")
+  local now = os.time()
+  local kept, gone = store.day_of(now - 2 * 86400), store.day_of(now - 3 * 86400)
+  for _, day in ipairs({ today, kept, gone }) do
+    write(store.path(cfg, "commands", day), row(day, "echo " .. day))
+    write(store.path(cfg, "snippets", day), '{"v":1,"kind":"snippet","cmd_id":"' .. day .. '"}\n')
+  end
+  cfg.retention_days, cfg.snippet_retention_days = 2, 0
+  local pruned = store.prune(cfg)
+  check("prune: deletes only day files older than the retention",
+    pruned.commands == 1 and read(store.path(cfg, "commands", gone)) == nil and read(store.path(cfg, "commands", kept)) ~= nil, pruned.commands)
+  check("prune: retention 0 keeps everything", pruned.snippets == 0 and read(store.path(cfg, "snippets", gone)) ~= nil)
+
+  cfg = fresh("store-bytes")
+  local path = store.path(cfg, "commands", today)
+  local crlf = row("c2", "echo crlf"):sub(1, -2) .. "\r\n"
+  local raw = '{"v":1,"kind":"command","id":"c3","ts":' .. clock .. ',"cmd":"echo \255\254 \\\\ \\t \240\159\152\128","cwd":"/"}\n'
+  write(path, row("c1", "echo first") .. "\n\n" .. crlf .. "not json\n" .. raw .. row("c4", "echo last"))
+  local recs, skipped = store.search(cfg, { unique = false })
+  check("store: CRLF, blank lines and invalid UTF-8 are read", #recs == 4 and skipped == 1, #recs .. "/" .. skipped)
+  store.forget(cfg, function(r) return r.id == "c1" end)
+  check("forget: keeps the other lines byte for byte", read(path) == crlf .. "not json\n" .. raw .. row("c4", "echo last"), read(path))
+  local r = rex.exec({ "sh", "-c", 'stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"', "sh", path })
+  check("forget: the rewritten file is mode 600", r and r.stdout:match("%d+") == "600", r and r.stdout)
+  check("forget: no temporary file is left", read(path .. ".tmp") == nil)
+  store.forget(cfg, function(r2) return r2.id ~= "c3" end)
+  check("forget: a file whose rows all go keeps its unreadable lines", read(path) == "not json\n" .. raw, read(path))
+end
+
+do
+  -- view_dir is an option: only files the output action wrote may be deleted there.
+  local cfg = fresh("store-view")
+  local path = store.path(cfg, "commands", today)
+  local hook_id = "myhost.4242.1795499300562"
+  assert(store.mkdir(cfg.view_dir, true))
+  local mine, old = store.view_path(cfg, "a"), cfg.view_dir .. "/" .. hook_id .. ".txt"
+  local notes, todo = cfg.view_dir .. "/notes.md", cfg.view_dir .. "/todo.txt"
+  for _, f in ipairs({ mine, old, notes, todo, store.view_path(cfg, "fresh") }) do write(f, "text") end
+  rex.exec({ "touch", "-t", os.date("%Y%m%d%H%M", os.time() - 3 * 86400), mine, old, notes, todo })
+  local pruned = store.prune(cfg)
+  check("prune: deletes old view files, and only those", pruned.view == 2 and read(mine) == nil and read(old) == nil
+    and read(notes) ~= nil and read(todo) ~= nil and read(store.view_path(cfg, "fresh")) ~= nil, pruned.view)
+  write(path, row("a", "echo a") .. row(hook_id, "echo b"))
+  write(mine, "text")
+  write(old, "text")
+  store.forget(cfg, function(r) return r.id == "a" or r.id == hook_id end)
+  check("forget: removes the view files of its rows, also one with the old name", read(mine) == nil and read(old) == nil)
+  write(path, row("a", "echo a"))
+  write(mine, "text")
+  write(old, "text")
+  store.forget(cfg, nil, { all = true })
+  check("forget: all removes the view files and leaves other files in view_dir",
+    read(mine) == nil and read(old) == nil and read(store.view_path(cfg, "fresh")) == nil and read(notes) ~= nil and read(todo) ~= nil)
+end
+-- END store subsystem.
+
 -- Redaction: the hook's shapes, plus those only output has.
 for _, t in ipairs({
   "curl https://api.example.com/v1?token=LEAK", "tool --env=DB_PASSWORD=LEAK", "error: password=LEAK",
@@ -162,6 +330,59 @@ do
   check("capture: a secret the cut splits is still redacted", not r.text:find("LLL", 1, true), r.text:sub(1, 80))
 end
 
+-- BEGIN redaction and capture subsystem (redact.lua, capture.lua): regression checks.
+do
+  for _, t in ipairs({
+    'curl -H "Authorization: LEAKLEAKLEAK12" h', "authorization:\tLEAK-0123456789",
+    'curl -d "{\\"password\\": \\"one LEAK\\"}" h', 'curl -d "{\\"api_key\\":\\"LEAK\\"}" h',
+    "tool --client_secret LEAK", "tool --db_password 'one LEAK'", "tool --api_key LEAK", "tool --token2 LEAK",
+    "mysql -p'a;LEAK' db", "echo a; curl h -u u:LEAK | cat; curl --user v:LEAK h",
+  }) do
+    local out = redact.redact(t)
+    check("redact: " .. t, not out:find("LEAK", 1, true), out)
+  end
+  for t, want in pairs({
+    ['curl -d "{\\"password\\": \\"x y\\"}" h'] = 'curl -d "{\\"password\\": \\"[REDACTED]\\"}" h',
+    ["Authorization: required"] = "Authorization: required",
+    ['curl -H "Authorization: $API_TOKEN" h'] = 'curl -H "Authorization: $API_TOKEN" h',
+    ["Authorization: Negotiate abcdefgh12"] = "Authorization: Negotiate [REDACTED]",
+    ["sshpass -p fake-pass ssh -p 2222 h"] = "sshpass -p [REDACTED] ssh -p 2222 h",
+    ["ls --color_mode auto"] = "ls --color_mode auto",
+  }) do
+    check("redact keeps the rest: " .. t, redact.redact(t) == want, redact.redact(t))
+  end
+  for c, kb in pairs({ ["ask-"] = 16, ["aeyj"] = 16, ["bakia"] = 16, ["-----END PRIVATE KEY-----"] = 64, ["curl\n"] = 16, ["mysql;"] = 16 }) do
+    local t0 = os.clock()
+    redact.redact(string.rep(c, kb * 1000 / #c))
+    check("redact: " .. kb .. " KB of '" .. (c:gsub("\n", "\\n")) .. "' under 0.5 s", os.clock() - t0 < 0.5, os.clock() - t0)
+  end
+  for pat, good in pairs({ ["%1x"] = false, ["(a)%2"] = false, ["(a%1)"] = false, ["%fa"] = false, ["(a)%1"] = true, ["%f[%w]a"] = true, ["a%%1"] = true }) do
+    check("check_pattern: " .. pat, (redact.check_pattern(pat) == nil) == good, redact.check_pattern(pat))
+  end
+  check("redact_patterns: a position capture is not kept as text", redact.redact("id 5", { "()%d" }) == "id [REDACTED]", redact.redact("id 5", { "()%d" }))
+  check("redact_patterns: ^ matches at the start only", redact.redact("xxxyz", { "^x" }) == "[REDACTED]xxyz", redact.redact("xxxyz", { "^x" }))
+
+  local real = rex.call
+  local function tail(screen, max, cmd, fn)
+    rex.call = function(method, p)
+      if method:find("format$") then return { content = screen:sub(1, max), total = #screen, id = "x" } end
+      return { data = screen:sub(p.args.offset + 1), eof = true }
+    end
+    local r = capture.tail("s", "b", max, cmd, fn)
+    rex.call = real
+    return r
+  end
+  local r = tail("$ cat x\nPASSWORD=" .. string.rep("L", 600) .. "\n" .. string.rep("line\n", 720) .. "$", 4000, "cat x", redact.redact)
+  check("capture: the first line stays when redaction made the text fit", r.anchored and r.text:sub(1, 7) == "$ cat x", r.text:sub(1, 40))
+  r = tail("junk\n$ cat y\n" .. string.rep("0123456789\n", 362) .. "123456789\n", 4000, "cat y")
+  check("capture: a cut right after a newline keeps the whole first line", r.anchored and r.text:sub(1, 7) == "$ cat y", r.text:sub(1, 40))
+  r = tail(string.rep("0123456789\n", 1000), 4000, "cat z")
+  check("capture: a cut inside a line drops the partial line", r.text:sub(1, 11) == "0123456789\n" and #r.text <= 4000, r.text:sub(1, 20))
+  r = tail("a" .. string.rep("\226\130\172", 4000), 4000, "cat u")
+  check("capture: a cut inside a UTF-8 character drops its tail bytes", r.text:sub(1, 3) == "\226\130\172" and #r.text == 3999, #r.text)
+end
+-- END redaction and capture subsystem.
+
 -- Config: values from `rex do recorder.lua k=v` are strings.
 do
   local cfg = config.merge({ ignore_dirs = "/a:/b", redact_patterns = "Z%d+" })
@@ -169,6 +390,89 @@ do
   check("config: wrong types are refused", not pcall(config.merge, { snippet_bytes = "many" }))
   check("config: snippet_bytes=0 is refused", not pcall(config.merge, { snippet_bytes = 0 }))
 end
+
+-- BEGIN actions and config subsystem (actions.lua, config.lua, init.lua): regression checks.
+do
+  -- Config: setup{} and `rex do recorder.lua k=v` follow the rules of the env vars.
+  check("config: a negative retention or snippet cap is refused", not pcall(config.merge, { retention_days = -1 })
+    and not pcall(config.merge, { snippet_retention_days = -1 }) and not pcall(config.merge, { max_snippets_per_day = -1 }))
+  check("config: retention 0 (keep everything) is allowed", pcall(config.merge, { retention_days = 0, snippet_retention_days = 0 }))
+  check("config: fractional numbers are refused", not pcall(config.merge, { limit = 1.5 }) and not pcall(config.merge, { days = 2.5 })
+    and not pcall(config.merge, { snippet_bytes = 10.5 }) and not pcall(config.merge, { days = 0 / 0 }))
+  check("config: key must be a key name", not pcall(config.merge, { key = 5 }) and not pcall(config.merge, { key = "" })
+    and not pcall(config.merge, { key = {} }) and config.merge({ key = "ctrl+alt+h" }).key == "ctrl+alt+h" and pcall(config.merge, { key = false }))
+  check("config: an empty pager is refused", not pcall(config.merge, { pager = "" }) and not pcall(config.merge, { pager = {} })
+    and not pcall(config.merge, { pager = { 1 } }) and #config.merge({ pager = "less -R" }).pager == 2)
+  check("config: an empty dir or view_dir is refused", not pcall(config.merge, { dir = "" }) and not pcall(config.merge, { view_dir = "" }))
+  check("config: unknown options are refused", not pcall(config.merge, { nope = 1 }) and not pcall(config.merge, { "x" }))
+  local one, two = config.merge({}), config.merge({})
+  one.pager[1] = "more"
+  check("config: defaults are not shared between calls", two.pager[1] == "less" and config.defaults().pager[1] == "less" and one.ignore_dirs ~= two.ignore_dirs)
+
+  -- Actions, run in this script's own Lua on a store of its own.
+  local actions = require("rex_ledger.actions")
+  local cfg = fresh("actions")
+  actions.define(cfg)
+  local path = store.path(cfg, "commands", today)
+  write(path, row("pct", "echo 100% done") .. row("dash", "ls a-b", clock - 1000) .. row("dot", "cat file.txt", clock - 2000)
+    .. row("zed", "cat FILEZtxt", clock - 3000) .. row("br", "echo [x]", clock - 4000)
+    .. rex.json.encode({ v = 1, kind = "command", id = "odd", ts = clock - 5000, cmd = 5, cwd = 7 }) .. "\n")
+  local function list(args)
+    local res, err = rex.invoke("ledger_list", args)
+    return res and ids(res.entries) or ("error: " .. tostring(err))
+  end
+  check("actions: list is newest first and skips a row whose cmd is not text", list({}) == "pct,dash,dot,zed,br", list({}))
+  check("actions: limit keeps the newest", list({ limit = 2 }) == "pct,dash", list({ limit = 2 }))
+  check("actions: query characters are literal, not a Lua pattern", list({ query = "%" }) == "pct" and list({ query = "a-b" }) == "dash"
+    and list({ query = "file.txt" }) == "dot" and list({ query = "[" }) == "br" and list({ query = "%d" }) == "" and list({ query = "FILE" }) == "dot,zed")
+  check("actions: a fractional limit is refused", list({ limit = 1.5 }):find("limit must be a whole number", 1, true), list({ limit = 1.5 }))
+  check("actions: a fractional days is refused", list({ days = 1.5 }):find("days must be a whole number", 1, true), list({ days = 1.5 }))
+  local res, err = rex.invoke("ledger_forget", { before_days = 1.5, confirm = true })
+  check("actions: forget refuses a fractional before_days", res == nil and tostring(err):find("whole number", 1, true), err)
+  res, err = rex.invoke("ledger_forget", { query = "no-such-text", confirm = true })
+  check("actions: forget by query gets past a row whose cmd is not text", res and res.message == "nothing matches", err)
+  res, err = rex.invoke("ledger_forget", { query = "%", confirm = true })
+  check("actions: forget takes % literally and counts what it deleted", res and res.forgotten.commands == 1 and list({}) == "dash,dot,zed,br", err or list({}))
+  res, err = rex.invoke("ledger_forget", { query = "file", confirm = true })
+  check("actions: forget by query ignores case", res and res.forgotten.commands == 2 and list({}) == "dash,br", err or list({}))
+  local ok, items = pcall(actions.items, { { id = "odd", cmd = "ls", cwd = 7, ts = clock } })
+  check("actions: a row whose cwd is not text still gets a picker item", ok and items[1].subtitle:sub(1, 1) == "7", items)
+
+  -- Re-run, with the pane replaced by a table of calls.
+  local real_call, wrote = rex.call, {}
+  rex.call = function(method, p)
+    if method:find("process$") then return { foreground = { name = "bash", cwd = "/" } } end
+    if method:find("modes$") then return { modes = { { name = "bracketed_paste", set = true } } } end
+    wrote[#wrote + 1] = p.args and p.args.data or p.event.payload.text
+    return { bytes_written = #wrote[#wrote] }
+  end
+  local ctx = { session_id = "s", block_id = "b" }
+  local entered = actions.rerun(ctx, { id = "x", cmd = "echo one", cwd = "/" }, { enter = true, confirm = true })
+  local typed = actions.rerun(ctx, { id = "x", cmd = "echo one", cwd = "/" }, {})
+  rex.call = real_call
+  check("actions: Enter clears the line (Ctrl-E Ctrl-U), types the command and presses Enter in one write",
+    entered and entered.entered == true and wrote[1] == "\5\21echo one\r", wrote[1] and wrote[1]:gsub("%c", "?"))
+  check("actions: typing without Enter sends the command alone", typed and typed.entered == false and wrote[2] == "echo one", wrote[2])
+
+  -- A store with nothing in it.
+  actions.define(fresh("actions-empty"))
+  res, err = rex.invoke("ledger_list", { days = 365 })
+  check("actions: an empty store lists nothing", res and res.count == 0 and res.skipped == 0, err)
+  res, err = rex.invoke("ledger_forget", { all = true, confirm = true })
+  check("actions: forget all on an empty store deletes nothing", res and res.message == "nothing matches", err)
+  res, err = rex.invoke("ledger_prune", {})
+  check("actions: prune on an empty store", res and res.pruned.commands == 0 and res.pruned.snippets == 0, err)
+
+  -- setup{} a second time: the later options win, so its key must be bound too.
+  local real_bind, keys = rex.bind, {}
+  rex.bind = function(key) keys[#keys + 1] = key end
+  actions.define(config.merge({ dir = cfg.dir, view_dir = cfg.view_dir, key = "ctrl+alt+j" }))
+  actions.define(config.merge({ dir = cfg.dir, view_dir = cfg.view_dir, key = "ctrl+alt+j" }))
+  rex.bind = real_bind
+  check("actions: a later setup{} binds its key, once", #keys == 1 and keys[1] == "ctrl+alt+j", table.concat(keys, ","))
+  check("actions: a later setup{} replaces the options", list({}) == "dash,br", list({}))
+end
+-- END actions and config subsystem.
 
 print(state.failures == 0 and "ALL PASSED" or (state.failures .. " FAILED"))
 if state.failures > 0 then rex.stop(1) end

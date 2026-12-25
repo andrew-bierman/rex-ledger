@@ -23,7 +23,7 @@ rx() ( exec env -u REX_BLOCK -u REX_SESSION rex "$@" )
 pass=0
 fail=0
 ok()  { pass=$((pass + 1)); echo "ok   $1"; }
-bad() { fail=$((fail + 1)); echo "FAIL $1"; [[ -n ${2:-} ]] && printf '     %s\n' "$2"; }
+bad() { fail=$((fail + 1)); echo "FAIL $1"; [[ -z ${2:-} ]] || printf '     %s\n' "$2"; }
 
 SID=""
 cleanup() {

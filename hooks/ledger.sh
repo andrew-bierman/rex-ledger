@@ -45,22 +45,30 @@ fi
 __RL_LOADED=1
 
 __RL_DIR=${REX_LEDGER_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/rex-ledger}
+# A relative path would start another ledger in every directory the shell enters.
+case $__RL_DIR in /*) ;; *) __RL_DIR=$PWD/$__RL_DIR ;; esac
 __RL_MAXCMD=${REX_LEDGER_MAX_CMD:-2000}
-case $__RL_MAXCMD in '' | *[!0-9]*) __RL_MAXCMD=2000 ;; esac
+# Also refused: a leading zero (read as octal) and more digits than test and
+# $(( )) can hold. Either one made every record fail with an error.
+case $__RL_MAXCMD in '' | *[!0-9]* | 0?* | ??????????*) __RL_MAXCMD=2000 ;; esac
 __RL_AGENT_VARS=${REX_LEDGER_AGENT_VARS:-"AI_AGENT CLAUDECODE"}
 __RL_HOST=${HOSTNAME:-${HOST:-unknown}}
 __RL_TTY=$(tty 2>/dev/null) || __RL_TTY=
 # The ledger holds command lines: keep it private to this user.
-(umask 077; mkdir -p "$__RL_DIR/commands") 2>/dev/null
-chmod 700 "$__RL_DIR" "$__RL_DIR/commands" 2>/dev/null
+# `command` skips the user's aliases and wrappers (alias chmod='chmod -v' printed
+# a line per file in every new shell). `|| :`: a failure here, or a store with
+# no day file yet, must not end a shell that runs with set -e.
+(umask 077; command mkdir -p "$__RL_DIR/commands") 2>/dev/null || :
+command chmod 700 "$__RL_DIR" "$__RL_DIR/commands" 2>/dev/null || :
 __rl_chmod_existing() {
   [ -n "${ZSH_VERSION-}" ] && setopt localoptions nullglob 2>/dev/null
   local f
   for f in "$__RL_DIR"/commands/*.jsonl; do
-    [ -e "$f" ] && chmod 600 "$f" 2>/dev/null
+    [ -e "$f" ] && command chmod 600 "$f" 2>/dev/null
   done
 }
-__rl_chmod_existing
+# 2>/dev/null: with failglob, bash reports an empty directory as "no match".
+__rl_chmod_existing 2>/dev/null || :
 
 if [ -n "${ZSH_VERSION-}" ]; then
   __RL_SHELL=zsh
@@ -68,7 +76,9 @@ if [ -n "${ZSH_VERSION-}" ]; then
   __rl_now() { REPLY=$((EPOCHREALTIME * 1000)); REPLY=${REPLY%.*}; } # ms
 else
   __RL_SHELL=bash
-  __rl_now() { REPLY=${EPOCHREALTIME/[.,]/}; REPLY=$((REPLY / 1000)); } # ms, no fork
+  # Drop every non-digit: the decimal point follows the locale and is not
+  # always "." or "," (ps_AF has U+066B, of which bash prints one byte).
+  __rl_now() { REPLY=${EPOCHREALTIME//[!0-9]/}; REPLY=$((REPLY / 1000)); } # ms, no fork
 fi
 
 # __rl_bytes STRING -> REPLY is its length in bytes (not characters).
@@ -181,27 +191,55 @@ rex_ledger_actor() {
 __rl_quoted='"(\\.|[^"\\])*("|$)|[$]?%[^%]*(%|$)|\\.'
 __rl_more='(\\.|"[^"[:space:]]+"|%[^%[:space:]]+%|[^[:space:]"%\\;|&<>])*'
 __rl_word="($__rl_quoted"'|[^[:space:]"%\\;|&<>$])'"$__rl_more"
+__rl_word1="($__rl_quoted"'|[^[:space:]"%\\;|&<>$'$'\001''])'"$__rl_more"
+__rl_name='(secret|token|passw(or)?d|api[-_]?key|private[-_]?key|access[-_]?key|credential|_key)[A-Za-z0-9_.-]*'
+# "Authorization: VALUE" without a scheme word. Not a value starting with $,
+# and not letters with only punctuation after them: that is a scheme whose
+# value is already gone ("Bearer"), or prose. __rl_redact also wants 8 bytes,
+# as redact.lua does. __rl_p is the punctuation, without quotes.
+__rl_p='!#$&()*+,./:;<=>?@^_`{|}~\\'
+__rl_auth='(Authorization:[[:blank:]]*)([^A-Za-z[:space:]"%$]|[A-Za-z]+([^]A-Za-z'"$__rl_p"'[:space:]"%-]|[]'"$__rl_p"'-]+[^]'"$__rl_p"'[:space:]"%-]))[^[:space:]"%]*'
+# Quotes are put in here, not with the list: __rl_redact finds this pattern by
+# comparing strings, and zsh writes the list's quotes as \' (same for mysql).
+__rl_auth=${__rl_auth//\%/\'}
 __RL_REDACT_RES=(
   '((^|[^A-Za-z0-9])(ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|sk-|xox[abprs]-|AKIA|eyJ))[A-Za-z0-9_.-]{12,}'
   '(Bearer[[:space:]]+)[A-Za-z0-9._~+/=-]{8,}'
   '(Authorization:?[[:space:]]*[A-Za-z]+[[:space:]]+)[^[:space:]"%]{8,}'
+  "$__rl_auth"
   '(://[^/:@[:space:]]*:)[^/[:space:]]+@'
-  '(sshpass[[:space:]]+-p[[:space:]]*)'"$__rl_word"
-  '(curl[^|;&]*[[:space:]](-u|--user)[[:space:]=]*"[^:"]*:)[^"]+'
-  '(curl[^|;&]*[[:space:]](-u|--user)[[:space:]=]*%[^:%]*:)[^%]+'
-  '(curl[^|;&]*[[:space:]](-u|--user)[[:space:]=]*[^:[:space:]"%]+:)'"$__rl_word"
-  '((secret|token|passw(or)?d|api[-_]?key|private[-_]?key|access[-_]?key|credential|_key)[A-Za-z0-9_.-]*[=:][[:space:]]*)'"$__rl_word"
-  '(--?[A-Za-z-]*(password|passwd|secret|token|api-?key)[A-Za-z-]*[[:space:]]+)('"$__rl_quoted"'|[^[:space:]"%\\;|&<>$-])'"$__rl_more"
+  '('"$__rl_name"'[=:][[:space:]]*)'"$__rl_word"
+  '('"$__rl_name"'\\?["%][[:space:]]*[=:][[:space:]]*\\["%])([^\\]|\\[^"%])+'
+  '('"$__rl_name"'\\?["%][[:space:]]*[=:][[:space:]]*")(\\.|[^"\\])+'
+  '('"$__rl_name"'\\?["%][[:space:]]*[=:][[:space:]]*%)[^%]+'
+  '(--?[A-Za-z0-9_-]*(password|passwd|secret|token|api[-_]?key)[A-Za-z0-9_-]*[[:space:]]+)('"$__rl_quoted"'|[^[:space:]"%\\;|&<>$-])'"$__rl_more"
 )
 __RL_REDACT_RES=("${__RL_REDACT_RES[@]//\%/\'}")
-# Matched with case: in any case, the port in "mysql -pPASS -P3306" would be
-# taken for the password.
-__RL_REDACT_MYSQL='((^|[[:space:]])(mysql|mysqldump|mysqladmin|mariadb)[^|;&]*[[:space:]]-p)'${__rl_word//\%/\'}
-unset __rl_quoted __rl_more __rl_word
+__RL_REDACT_AUTH=$__rl_auth
+# Flags of a named tool. A command can hold the flag more than once, and the
+# greedy "[^|;&]*" finds the last one first, so __rl_redact matches each of
+# these again until nothing is left: a redacted value is the byte \001 while
+# they run, and no value may start with it (__rl_word1).
+# From __RL_REDACT_MYSQL on they are matched with case: in any case, the port
+# in "mysql -pPASS -P3306" would be taken for the password, and the prompt in
+# "sshpass -P assphrase -p PASS". A path before mysql counts where a command
+# starts, not everywhere: "find /var/lib/mysql -print" has no password. Before
+# sshpass -p only its own -v and -P may come: a later -p belongs to ssh.
+__RL_REDACT_MYSQL='(((^|[[:space:]])|(^|[|;&(])[[:space:]]*(sudo[[:space:]]+)?[^[:space:]|;&()]*/)(mysql|mysqldump|mysqladmin|mariadb)[^|;&]*[[:space:]]-p)'"$__rl_word1"
+__RL_REDACT_MYSQL=${__RL_REDACT_MYSQL//\%/\'}
+__RL_REDACT_TOOLS=(
+  '(curl[^|;&]*[[:space:]](-u|--user)[[:space:]=]*"[^:"]*:)[^"'$'\001'']+[^"]*'
+  '(curl[^|;&]*[[:space:]](-u|--user)[[:space:]=]*%[^:%]*:)[^%'$'\001'']+[^%]*'
+  '(curl[^|;&]*[[:space:]](-u|--user)[[:space:]=]*[^:[:space:]"%]+:)'"$__rl_word1"
+  "$__RL_REDACT_MYSQL"
+  '(sshpass([[:space:]]+-(v|P[[:space:]]*("[^"]*"|%[^%]*%|[^[:space:]"%]+)))*[[:space:]]+-p[[:space:]]*)'"$__rl_word1"
+)
+__RL_REDACT_TOOLS=("${__RL_REDACT_TOOLS[@]//\%/\'}")
+unset __rl_quoted __rl_more __rl_word __rl_word1 __rl_name __rl_auth __rl_p
 
 # __rl_redact STRING -> REPLY with secrets replaced by [REDACTED].
 __rl_redact() {
-  local s=$1 out m re nc=
+  local s=$1 out m keep re nc=
   local -a rematch=()
   if [ "${REX_LEDGER_REDACT-1}" = 0 ]; then REPLY=$s; return 0; fi
   if [ "$__RL_SHELL" = zsh ]; then
@@ -218,26 +256,43 @@ __rl_redact() {
     local line
     while IFS= read -r line; do [ -n "$line" ] && res+=("$line"); done <<<"$REX_LEDGER_REDACT_EXTRA"
   fi
-  res+=("$__RL_REDACT_MYSQL")
   for re in "${res[@]}"; do
     out=
+    while [[ $s =~ $re ]]; do
+      if [ "$__RL_SHELL" = zsh ]; then
+        m=$MATCH
+        keep=${match[1]-}
+      else
+        m=${BASH_REMATCH[0]}
+        keep=${BASH_REMATCH[1]-}
+      fi
+      [ -n "$m" ] || break
+      if [ "$re" = "$__RL_REDACT_AUTH" ] && [ $((${#m} - ${#keep})) -lt 8 ]; then
+        out+=${s%%"$m"*}$m
+      else
+        out+=${s%%"$m"*}$keep"[REDACTED]"
+      fi
+      s=${s#*"$m"}
+    done
+    s=$out$s
+  done
+  for re in "${__RL_REDACT_TOOLS[@]}"; do
     if [ "$re" = "$__RL_REDACT_MYSQL" ]; then
       if [ "$__RL_SHELL" = zsh ]; then unsetopt nocasematch; else shopt -u nocasematch; fi
     fi
     while [[ $s =~ $re ]]; do
       if [ "$__RL_SHELL" = zsh ]; then
         m=$MATCH
-        [ -n "$m" ] || break
-        out+=${s%%"$m"*}${match[1]-}"[REDACTED]"
+        keep=${match[1]-}
       else
         m=${BASH_REMATCH[0]}
-        [ -n "$m" ] || break
-        out+=${s%%"$m"*}${BASH_REMATCH[1]-}"[REDACTED]"
+        keep=${BASH_REMATCH[1]-}
       fi
-      s=${s#*"$m"}
+      [ -n "$m" ] || break
+      s=${s%%"$m"*}$keep$'\001'${s#*"$m"}
     done
-    s=$out$s
   done
+  s=${s//$'\001'/[REDACTED]}
   if [ "$__RL_SHELL" != zsh ]; then
     if [ -n "$nc" ]; then shopt -s nocasematch; fi
     # Read-only before Bash 5.1.
@@ -251,6 +306,9 @@ __rl_redact() {
 __rl_ignored() {
   local w d IFS=$' \t\n'
   [ "$__RL_SHELL" = zsh ] && setopt localoptions shwordsplit 2>/dev/null
+  # Bash also globs the unquoted lists below: /data/[ab] became /data/a when
+  # that existed, and was no longer ignored. (`local -` restores the option.)
+  [ "$__RL_SHELL" = zsh ] || { local -; set -f; }
   if [ -n "${REX_LEDGER_IGNORE_CMDS-}" ]; then
     w=${1#"${1%%[![:space:]]*}"}
     w=${w%%[[:space:]]*}
@@ -265,8 +323,39 @@ __rl_ignored() {
       [ -n "$d" ] || continue
       case $PWD in "$d" | "$d"/*) return 0 ;; esac
     done
+    __rl_ignored_phys && return 0
   fi
   return 1
+}
+
+# __rl_ignored_phys: succeeds when the current directory, with symlinks
+# resolved, is in or below a REX_LEDGER_IGNORE_DIRS entry, also resolved. $PWD
+# keeps the path as typed, so a listed directory reached through a symlink (or
+# listed as one) did not match above. Resolving forks in bash (zsh has :A), so
+# the answer is kept until the directory or the list changes.
+__rl_ign_key=
+__rl_ign_hit=
+__rl_ignored_phys() {
+  local d p q IFS=:
+  [ "$__RL_SHELL" = zsh ] && setopt localoptions shwordsplit 2>/dev/null
+  if [ "${PWD}:${REX_LEDGER_IGNORE_DIRS}" != "$__rl_ign_key" ]; then
+    __rl_ign_key=${PWD}:${REX_LEDGER_IGNORE_DIRS}
+    __rl_ign_hit=
+    if [ "$__RL_SHELL" = zsh ]; then p=${PWD:A}; else p=$(builtin pwd -P 2>/dev/null) || p=$PWD; fi
+    for d in $REX_LEDGER_IGNORE_DIRS; do
+      d=${d/#\~/$HOME}
+      case $d in /*) ;; *) continue ;; esac
+      if [ "$__RL_SHELL" = zsh ]; then
+        q=${d:A}
+      else
+        q=$(builtin cd -- "$d" 2>/dev/null && builtin pwd -P) || continue
+      fi
+      q=${q%/}
+      [ -n "$q" ] || continue
+      case $p in "$q" | "$q"/*) __rl_ign_hit=1; break ;; esac
+    done
+  fi
+  [ -n "$__rl_ign_hit" ]
 }
 
 # __rl_record EXIT: append the finished command to today's file.
@@ -324,7 +413,7 @@ __rl_record() {
   file=$__RL_DIR/commands/$day.jsonl
   # Recreate a directory deleted under a running shell. In zsh, noclobber also
   # refuses >> to a missing file.
-  [ -d "$__RL_DIR/commands" ] || (umask 077; mkdir -p "$__RL_DIR/commands") 2>/dev/null
+  [ -d "$__RL_DIR/commands" ] || (umask 077; command mkdir -p "$__RL_DIR/commands") 2>/dev/null
   [ "$__RL_SHELL" = zsh ] && setopt localoptions clobber 2>/dev/null
   # Each redirection sits in a group: a failure to open the file is reported
   # before a 2>/dev/null on the same command would apply.
@@ -375,10 +464,17 @@ __rl_in_prompt=1
 __rl_precmd() {
   local rc=$? REPLY # the user's own value must survive
   __rl_in_prompt=1
+  # See __rl_preexec_bp. The fork is only paid by shells that set HISTIGNORE.
+  if [ -n "$__rl_use_bash_preexec" ] && [ -n "${HISTIGNORE-}" ]; then
+    __rl_hist_last
+    __rl_bp_last=$REPLY
+  fi
   if [ -n "$__rl_have" ]; then
     __rl_have=
     # Append eligible records before notifying Rex.
-    __rl_record "$rc"
+    # 2>/dev/null: when the user's LC_ALL names a locale this machine lacks,
+    # bash warns each time a function's `local LC_ALL=C` is undone.
+    __rl_record "$rc" 2>/dev/null
   elif [ -z "$__rl_first_prompt" ]; then
     # bash-preexec can skip Ledger's callback when history is empty.
     # A changed directory still needs reporting, even without a command row.
@@ -388,7 +484,7 @@ __rl_precmd() {
   fi
   __rl_first_prompt=
   __rl_prompt_pwd=$PWD
-  __rl_osc7
+  __rl_osc7 2>/dev/null
   return "$rc"
 }
 
@@ -425,6 +521,26 @@ elif [ -n "${bash_preexec_imported-}${__bp_imported-}" ]; then
     case $1 in
       [[:space:]]*) [ "${REX_LEDGER_HIDDEN-0}" = 1 ] || __rl_cmd= ;;
     esac
+    # $1 is `history 1` even when this line was not added to history
+    # (HISTIGNORE, set +o history): then it is an OLDER line, which was
+    # recorded a second time with this command's exit code. Never record it.
+    # With HISTIGNORE set, "not added" shows as the newest entry keeping its
+    # number since the prompt; that also drops an ignoredups repeat.
+    if [[ ! -o history ]]; then
+      __rl_cmd=
+    elif [ -n "${HISTIGNORE-}" ]; then
+      __rl_hist_last
+      [ "$REPLY" = "$__rl_bp_last" ] && __rl_cmd=
+    fi
+    return 0 # with extdebug, a failing preexec function cancels the command
+  }
+  __rl_bp_last=
+  # __rl_hist_last -> REPLY is the number of the newest history entry ("" when
+  # there is none).
+  __rl_hist_last() {
+    REPLY=$(HISTTIMEFORMAT='' builtin history 1)
+    REPLY=${REPLY#"${REPLY%%[![:space:]]*}"}
+    REPLY=${REPLY%%[!0-9]*}
   }
   preexec_functions+=(__rl_preexec_bp)
   precmd_functions=(__rl_precmd "${precmd_functions[@]}")
@@ -435,6 +551,11 @@ else
     local REPLY
     # A bind -x widget (fzf's Ctrl-R) is running, not a command line.
     [ -n "${READLINE_LINE+x}${READLINE_POINT+x}" ] && return 0
+    # With `set -o functrace` the trap also fires inside functions: a
+    # completion function is not a command line either, and neither are the
+    # hook's own functions (before the fix nothing at all was recorded).
+    [ -n "${COMP_LINE+x}${COMP_POINT+x}" ] && return 0
+    case ${FUNCNAME[2]-} in __rl_*) return 0 ;; esac
     # Skip our own prompt functions and anything else PROMPT_COMMAND runs.
     [ -n "$__rl_in_prompt" ] && return 0
     # Only the first simple command of a line.

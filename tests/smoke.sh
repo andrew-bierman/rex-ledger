@@ -26,7 +26,9 @@ rx() ( exec env -u REX_BLOCK -u REX_SESSION REX_LEDGER_DIR="$DATA" REX_LEDGER_SN
 
 SID= REC_PID=
 cleanup() {
-  [ -n "$REC_PID" ] && stop_recorder || :
+  # Not stop_recorder: it exits when the recorder is already gone, and an exit
+  # in this trap would skip the session kill below.
+  [ -n "$REC_PID" ] && kill "$REC_PID" 2>/dev/null
   [ -n "$SID" ] && rx session kill "$SID" >/dev/null 2>&1
 }
 trap cleanup EXIT
@@ -185,6 +187,31 @@ unchanged_rows() {
   cmp -s "$RUN/$1.snippets" "$RUN/after.snippets" || fail "$2 changed snippet rows"
 }
 
+# snippet_audit WHAT: every command row has exactly one snippet row and no
+# snippet lacks its command. Counting rows cannot show that: a snippet written
+# twice would make up for a missing one.
+snippet_audit() {
+  snapshot audit || fail "could not snapshot rows"
+  python3 -I - "$RUN/audit.commands" "$RUN/audit.snippets" <<'PYTHON' || fail "$1"
+import collections
+import json
+import sys
+
+commands, snippets = (
+    [json.loads(line) for line in open(path, "rb").read().splitlines()] for path in sys.argv[1:]
+)
+wanted = collections.Counter(row["id"] for row in commands)
+taken = collections.Counter(row["cmd_id"] for row in snippets)
+texts = {row["id"]: row["cmd"] for row in commands}
+problems = [
+    f"{taken[key]} snippets for {texts.get(key, 'no command')!r} ({key})"
+    for key in sorted(set(wanted) | set(taken)) if (wanted[key], taken[key]) != (1, 1)
+]
+if problems:
+    raise SystemExit("\n".join(problems))
+PYTHON
+}
+
 wait_snips() {
   for _ in $(seq 1 50); do
     [ "$(snips)" -ge "$1" ] && return
@@ -322,6 +349,7 @@ send 'echo forget-me'
 # until every recorded command has one (up to 20 s).
 for _ in $(seq 1 100); do [ "$(snips)" -ge "$(count)" ] && break; sleep 0.2; done
 [ "$(snips)" -ge "$(count)" ] || fail "recorder wrote $(snips) snippets for $(count) commands"
+snippet_audit "not every command has exactly one snippet"
 
 for n in 1 2 3; do
   cat "$DATA"/snippets/*.jsonl | grep -q "ZZSECRET$n" && fail "secret ZZSECRET$n is in clear in snippets"
@@ -333,6 +361,7 @@ start_recorder "$RUN/restarted.out"
 send 'echo after-restart'
 for _ in $(seq 1 100); do [ "$(snips)" -ge "$(count)" ] && break; sleep 0.2; done
 [ "$(snips)" -ge "$(count)" ] || fail "after restart: $(snips) snippets for $(count) commands"
+snippet_audit "after restart: not every command has exactly one snippet"
 
 echo "== phase: hook"
 rx do -s "$SID" -b "$BID" tests/verify.lua dir="$DATA" phase=hook session="$SID" block="$BID" cwd="$RUN/next" || fail "hook phase"
@@ -365,7 +394,9 @@ withheld_completion
 
 echo "== recorder log"
 sed 's/^/   /' "$RUN/recorder.out" "$RUN/restarted.out"
-grep -q 'warn' "$RUN/recorder.out" "$RUN/restarted.out" && fail "recorder logged warnings"
+# "Error: interrupted" is how `rex do` reports the kill in stop_recorder.
+grep -hE 'warn|^Error' "$RUN/recorder.out" "$RUN/restarted.out" | grep -qv '^Error: interrupted$' &&
+  fail "recorder logged warnings or a handler error"
 
 echo "== destroy session"
 stop_recorder

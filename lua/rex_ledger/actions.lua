@@ -48,6 +48,10 @@ local function filter_from(ctx, args)
   if unique == nil then unique = true end
   if args.limit and args.limit < 1 then error("limit must be 1 or more", 0) end
   if args.days and args.days < 1 then error("days must be 1 or more", 0) end
+  -- Rex takes 1.5 for an "integer" argument (seen with 1.0.1), and limit=1.5
+  -- then returned two entries.
+  if args.limit and args.limit ~= math.floor(args.limit) then error("limit must be a whole number", 0) end
+  if args.days and args.days ~= math.floor(args.days) then error("days must be a whole number", 0) end
   if args.actor and args.actor ~= "human" and args.actor ~= "agent" then
     error('actor must be "human" or "agent"', 0)
   end
@@ -94,6 +98,8 @@ local function shorten(s, n)
 end
 
 local function home_relative(path)
+  -- A hand-edited record can hold anything; one bad row must not stop a search.
+  if type(path) ~= "string" then return tostring(path) end
   local home = os.getenv("HOME")
   if home and (path == home or path:sub(1, #home + 1) == home .. "/") then return "~" .. path:sub(#home + 1) end
   return path
@@ -363,12 +369,25 @@ local CHOICES = {
 
 local active_cfg
 local defined = false
+local bound = {}
+
+-- bind_key binds cfg.key to the search action, once per key.
+local function bind_key(cfg)
+  if not cfg.key or bound[cfg.key] then return end
+  bound[cfg.key] = true
+  -- docs: customize/keyboard-shortcuts "Binding a Key"
+  rex.bind(cfg.key, "ledger_search")
+end
 
 -- define registers the actions. Must be called while the config file loads:
 -- rex.action is an error later (docs: reference/lua, "Where Each Function Works").
 function M.define(cfg)
   active_cfg = cfg
-  if defined then return end
+  if defined then
+    -- A second setup{} replaces the options, so its key has to be bound too.
+    bind_key(cfg)
+    return
+  end
   defined = true
   local function must(rec_id)
     local rec = store.find(active_cfg, rec_id)
@@ -483,6 +502,7 @@ function M.define(cfg)
       local id = args.id
       if id == "" then fail("id is empty") end
       if args.before_days ~= nil and args.before_days < 1 then fail("before_days must be 1 or more") end
+      if args.before_days ~= nil and args.before_days ~= math.floor(args.before_days) then fail("before_days must be a whole number") end
       if args.all and (id or query or args.before_days) then
         fail("all=true cannot be combined with id=, query= or before_days=")
       end
@@ -491,10 +511,12 @@ function M.define(cfg)
       end
       local cutoff = args.before_days and (os.time() - args.before_days * 86400) * 1000
       local q = query and query:lower()
+      -- A hand-edited record can hold a number where text belongs.
+      local function text(v) return type(v) == "string" and v:lower() or "" end
       local function match(r)
         if id and r.id ~= id then return false end
         if cutoff and (r.ts or 0) >= cutoff then return false end
-        if q and not ((r.cmd or ""):lower():find(q, 1, true) or (r.cwd or ""):lower():find(q, 1, true)) then return false end
+        if q and not (text(r.cmd):find(q, 1, true) or text(r.cwd):find(q, 1, true)) then return false end
         return true
       end
       local dry, ids = store.forget(active_cfg, match, { all = args.all, dry = true })
@@ -558,10 +580,7 @@ function M.define(cfg)
     end,
   })
 
-  if active_cfg.key then
-    -- docs: customize/keyboard-shortcuts "Binding a Key"
-    rex.bind(active_cfg.key, "ledger_search")
-  end
+  bind_key(active_cfg)
 end
 
 return M

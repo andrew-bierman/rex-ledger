@@ -36,6 +36,10 @@ def stop(process):
             process.wait()
 
 
+def interrupted(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
 def scratch_directory():
     override = os.environ.get("REX_LEDGER_SCRATCH_BASE")
     base = Path(override).expanduser() if override else Path.home() / ".cache" / "rle"
@@ -292,4 +296,7 @@ def main():
 
 
 if __name__ == "__main__":
+    # A terminated run must still stop its Rex server and remove its scratch directory.
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(signum, interrupted)
     main()

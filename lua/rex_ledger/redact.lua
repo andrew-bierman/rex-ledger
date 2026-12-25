@@ -83,10 +83,12 @@ local function redact_prefixes(text)
     while true do
       local s, e = low:find(p, init, true)
       if not s then break end
-      local _, last = text:find("^[%w_%.%-]+", e + 1)
-      -- "task-..." is a word, not an "sk-" key.
+      -- "task-..." is a word, not an "sk-" key. Checked before the token is
+      -- measured: "ask-ask-ask-..." would rescan its whole tail at every "sk-".
       local inside_word = s > 1 and text:find("^%w", s - 1)
-      if last and last - e >= 12 and not inside_word then
+      local _, last
+      if not inside_word then _, last = text:find("^[%w_%.%-]+", e + 1) end
+      if last and last - e >= 12 then
         spans[#spans + 1] = { e + 1, last }
         init = last + 1
       else
@@ -112,7 +114,9 @@ local function redact_assignments(text)
       name_end = math.max(name_end or e, e)
       local _, sep_end = text:find("^[=:]%s*", name_end + 1)
       local quoted_name = not sep_end
-      if quoted_name then _, sep_end = text:find("^[\"']%s*[=:]%s*", name_end + 1) end
+      -- \"name\": \"value\" is the same JSON typed inside a double-quoted
+      -- shell string (curl -d "{\"password\": ...}").
+      if quoted_name then _, sep_end = text:find("^\\?[\"']%s*[=:]%s*", name_end + 1) end
       local last = sep_end and word_end(text, sep_end + 1)
       if last then
         local first = sep_end + 1
@@ -122,6 +126,10 @@ local function redact_assignments(text)
         if quoted_name and (q == '"' or q == "'") then
           first, last = first + 1, quote_end(text, first)
           if text:sub(last, last) == q then last = last - 1 end
+        elseif quoted_name and q == "\\" and text:find("^[\"']", first + 1) then
+          -- An escaped quote: the value runs to the next one, spaces included.
+          local close = text:find("\\" .. text:sub(first + 1, first + 1), first + 2, true)
+          if close then first, last = first + 2, close - 1 end
         end
         if last >= first then spans[#spans + 1] = { first, last } end
         init = math.max(last, name_end) + 1
@@ -136,12 +144,13 @@ end
 
 -- --password x, -token x, --api-key x: a flag whose name mentions a secret
 -- word, then its value.
-local FLAG_WORDS = { "password", "passwd", "secret", "token", "apikey", "api-key" }
+local FLAG_WORDS = { "password", "passwd", "secret", "token", "apikey", "api-key", "api_key" }
 
 local function redact_flags(text)
   local spans, init = {}, 1
   while true do
-    local s, e = text:find("%-[%a%-]*", init)
+    -- Digits and underscores belong to the name: --client_secret, --token2.
+    local s, e = text:find("%-[%w_%-]*", init)
     if not s then break end
     init = e + 1
     local flag, hit = text:sub(s, e):lower(), false
@@ -173,24 +182,32 @@ end
 
 -- each_flag(text, tool, flag, value_span): for every `tool` command, calls
 -- value_span(index after the flag) -> first, last for each match of `flag`.
-local function redact_tool(text, tool, flag, value_span)
+-- With `once`, only the first value in a command is redacted.
+local function redact_tool(text, tool, flag, value_span, once)
   local low, spans, init = text:lower(), {}, 1
   while true do
     local _, e = low:find(tool, init, true)
     if not e then break end
     local stop = segment_end(text, e + 1)
-    local at = e + 1
+    -- The flag is looked for in the segment alone: a search of all the text
+    -- that follows, once per line that names the tool, is quadratic.
+    local seg = text:sub(e + 1, stop)
+    local at = 1
     while true do
-      local s, f = text:find(flag, at)
-      if not s or s > stop then break end
-      local first, last = value_span(f + 1)
+      local s, f = seg:find(flag, at)
+      if not s then break end
+      local first, last = value_span(e + f + 1)
       if first and last and last >= first then
         spans[#spans + 1] = { first, last }
-        f = last
+        f = last - e
+        if once then
+          at = f + 1
+          break
+        end
       end
       at = f + 1
     end
-    init = math.max(stop, at - 1) + 1
+    init = math.max(stop, e + at - 1) + 1
   end
   return splice(text, spans)
 end
@@ -200,7 +217,9 @@ local function redact_tool_flags(text)
   -- -p only: -P is the port. "mysql" also finds mysqldump and mysqladmin.
   text = redact_tool(text, "mysql", "%s%-p", word)
   text = redact_tool(text, "mariadb", "%s%-p", word)
-  text = redact_tool(text, "sshpass", "%s%-p%s*", word)
+  -- sshpass takes one password; a later -p belongs to the command it runs
+  -- (sshpass -p PASSWORD ssh -p 2222 host).
+  text = redact_tool(text, "sshpass", "%s%-p%s*", word, true)
   local function user_password(i)
     local _, at = text:find("^[%s=]*", i)
     at = math.max(at or i - 1, i - 1) + 1
@@ -226,8 +245,14 @@ local KEY = "[%u ]*PRIVATE KEY[%u ]*%-%-%-%-%-"
 local function redact_private_keys(text)
   local begin_pat, end_pat = "%-%-%-%-%-BEGIN " .. KEY, "%-%-%-%-%-END " .. KEY
   local spans, init = {}, 1
+  local bs, be, no_begin
   while true do
-    local bs, be = text:find(begin_pat, init)
+    -- Searched again only once passed: many END lines without a BEGIN would
+    -- otherwise each scan the rest of the text for one.
+    if not no_begin and (not bs or bs < init) then
+      bs, be = text:find(begin_pat, init)
+      no_begin = not bs
+    end
     local es, ee = text:find(end_pat, init)
     if not bs and not es then break end
     if es and (not bs or es < bs) then
@@ -247,11 +272,15 @@ end
 -- trial match proves nothing.
 function M.check_pattern(pat)
   local i, open = 1, 0
+  local stack, closed, captures = {}, {}, 0 -- for %1..%9: only a closed capture can be referred to
   while i <= #pat do
     local c = pat:sub(i, i)
     if c == "%" then
       if i == #pat then return "ends with %" end
-      i = i + (pat:sub(i + 1, i + 1) == "b" and 4 or 2)
+      local n = pat:sub(i + 1, i + 1)
+      if n == "f" and pat:sub(i + 2, i + 2) ~= "[" then return "%f needs a [set]" end
+      if n:find("^%d$") and not closed[tonumber(n)] then return "%" .. n .. " refers to no finished capture" end
+      i = i + (n == "b" and 4 or 2)
       if i > #pat + 1 then return "%b needs two characters" end
     elseif c == "[" then
       local j = i + 1
@@ -263,9 +292,14 @@ function M.check_pattern(pat)
       if j > #pat then return "missing ]" end
       i = j + 1
     else
-      if c == "(" then open = open + 1 end
+      if c == "(" then
+        open = open + 1
+        captures = captures + 1
+        stack[#stack + 1] = captures
+      end
       if c == ")" then open = open - 1 end
       if open < 0 then return "unexpected )" end
+      if c == ")" then closed[table.remove(stack)] = true end
       i = i + 1
     end
   end
@@ -285,6 +319,12 @@ function M.redact(text, extra)
   end
   text = text:gsub("([Bb][Ee][Aa][Rr][Ee][Rr]%s+)([%w%._~%+/=%-]+)", long)
   text = text:gsub("([Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]:?%s*%a+%s+)([^%s\"']+)", long)
+  -- A header without a scheme word: "Authorization: <token>". A lone word of
+  -- letters is a scheme whose value is already gone, or prose; $VAR is a reference.
+  text = text:gsub("([Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]:[ \t]*)([^%s\"']+)", function(pre, v)
+    if #v >= 8 and not v:find("^%$") and not v:find("^%a+%p*$") then return pre .. MARK end
+    return nil
+  end)
   -- user:password@host in URLs, up to the last @ before the path
   text = text:gsub("(://[^/:@%s]*:)[^/%s]+@", "%1" .. MARK .. "@")
   text = redact_tool_flags(text)
@@ -295,8 +335,11 @@ function M.redact(text, extra)
     while true do
       local ok, s, e, keep = pcall(string.find, text, pat, init)
       if not ok or not s or e < s then break end
-      out[#out + 1] = text:sub(init, s - 1) .. (keep or "") .. MARK
+      -- A position capture "()" is a number, not text to keep.
+      out[#out + 1] = text:sub(init, s - 1) .. (type(keep) == "string" and keep or "") .. MARK
       init = e + 1
+      -- With an init, ^ anchors there: stop, or it would match again and again.
+      if pat:sub(1, 1) == "^" then break end
     end
     out[#out + 1] = text:sub(init)
     text = table.concat(out)

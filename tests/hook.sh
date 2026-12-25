@@ -8,6 +8,11 @@
 # (ignorespace, ignoredups, first command hidden), opt-out lists, byte caps,
 # file modes, string and array PROMPT_COMMAND, upstream bash-preexec (when a
 # copy is found), a simulated old bash, and 8 shells appending concurrently.
+# Also: record fields (exit, duration, cwd, ids), shell options the user may
+# have set (set -u, set -e, posix, functrace, failglob, aliases, a missing
+# LC_ALL locale), lines kept out of history by HISTIGNORE or set +o history,
+# ignored directories behind symlinks, and stores that are relative,
+# symlinked, unwritable or full.
 #
 # NOT covered: zsh (not installed), real bash 3/4 (simulated with
 # REX_LEDGER_FAKE_BASH_MAJOR).
@@ -97,6 +102,37 @@ check "day file is mode 600" '[ "$(file_mode "$BASE"/basic/data/commands/*.jsonl
 read -r n bad _ <<<"$(validate_dir "$BASE/basic/data")"
 check "all lines parse" '[ "$bad" = 0 ]'
 
+printf '%s\n' 'false' 'sleep 0.5' 'true | false' 'bash -c "exit 42"' 'cd /' 'echo in-root' 'exit' |
+  run_shell fields 'export REX_SESSION=session:fx REX_BLOCK=block:fx REX_LEDGER_OSC7=0'
+check "bash: exit code, duration, cwd, ids, session and actor are recorded" 'python3 -I - "$BASE/fields/data" "$PWD" <<'\''PY'\''
+import glob, json, sys, time
+recs = [json.loads(raw) for f in glob.glob(sys.argv[1] + "/commands/*.jsonl") for raw in open(f, "rb").read().splitlines() if raw]
+by_cmd = {r["cmd"]: r for r in recs}
+assert [r["cmd"] for r in recs] == ["false", "sleep 0.5", "true | false", "bash -c \"exit 42\"", "cd /", "echo in-root"], recs
+assert all(r["v"] == 1 and r["kind"] == "command" and r["shell"] == "bash" and r["trunc"] is False for r in recs), recs
+assert by_cmd["false"]["exit"] == 1 and by_cmd["true | false"]["exit"] == 1 and by_cmd["bash -c \"exit 42\""]["exit"] == 42, recs
+assert by_cmd["sleep 0.5"]["exit"] == 0 and 450 <= by_cmd["sleep 0.5"]["dur_ms"] < 5000, by_cmd["sleep 0.5"]
+assert by_cmd["false"]["cwd"] == sys.argv[2] and by_cmd["cd /"]["cwd"] == "/" and by_cmd["echo in-root"]["cwd"] == "/", recs
+now = time.time() * 1000
+assert all(now - 600000 < r["ts"] <= now for r in recs) and [r["ts"] for r in recs] == sorted(r["ts"] for r in recs), recs
+assert all(r["id"] == "%s.%d.%d" % (r["host"], r["pid"], r["ts"]) for r in recs) and len({r["id"] for r in recs}) == len(recs), recs
+assert len({r["pid"] for r in recs}) == 1, recs
+assert all(r["session"] == "session:fx" and r["block"] == "block:fx" and r["actor"] == "human" and r["actor_src"] == "default" for r in recs), recs
+PY'
+printf 'echo "line1\nline2"\ncat <<EOF\nhere doc\nEOF\necho \xc3\xa9\xe6\x97\xa5 \xc2\x85end\nexit\n' | run_shell multi ''
+C=$(cmds_of "$BASE/multi/data")
+check "multi-line commands and here-documents keep their newlines" \
+  '[[ $C == *"echo \"line1\\nline2\""* && $C == *"cat <<EOF\\nhere doc\\nEOF"* ]]' "$C"
+# In a UTF-8 locale the C1 control character U+0085 becomes a space. In the C
+# locale (CI, the Rex fixture) bash sees two bytes that are no control
+# characters there, so they stay: still valid UTF-8 and valid JSON.
+check "non-ASCII text survives; a C1 control character becomes a space or stays whole" \
+  '[[ $C == *"echo '$'\xc3\xa9\xe6\x97\xa5''  end"* || $C == *"echo '$'\xc3\xa9\xe6\x97\xa5 \xc2\x85''end"* ]]' "$C"
+C=$(REX_LEDGER_DIR=$BASE/esc-data HISTFILE=/dev/null bash --rcfile <(printf 'source %q\n' "$ROOT/hooks/ledger.sh") -ic \
+  '__rl_str "$1"; printf "%s\n" "$REPLY"' _ $'a\tb\rc\nd\001e\177f\033[1m"q"\\' 2>/dev/null)
+check "JSON escaping: tab, CR, LF, quote and backslash are escaped; other control bytes become spaces" \
+  '[ "$C" = '\''"a\tb\rc\nd e f [1m\"q\"\\"'\'' ]' "$C"
+
 printf '%s\n' 'echo plain' 'exit' | run_shell noredact 'export REX_LEDGER_REDACT=0'
 printf '%s\n' 'export MY_TOKEN=visible-value' 'exit' | run_shell noredact2 'export REX_LEDGER_REDACT=0'
 check "REX_LEDGER_REDACT=0 keeps the text" '[[ $(cmds_of "$BASE/noredact2/data") == *visible-value* ]]'
@@ -120,6 +156,20 @@ mysql -pLEAK -P3306 db
 git clone https://u:p@LEAK@host/r
 tool --password 'one LEAK' x
 API_KEY="LEAK never closed
+curl -H "Authorization: LEAKLEAKLEAK12" h
+curl -d "{\"password\": \"one LEAK\"}" h
+curl -d '{"password": "one LEAK"}' h
+tool --client_secret LEAK
+tool --db_password 'one LEAK' x
+tool --api_key LEAK
+tool --token2 LEAK
+sshpass -P assphrase -p LEAK ssh h
+curl -u a:LEAK -U b:OTHERLEAK h
+curl -u a:LEAK --user "b:other LEAK" h
+mysql -pLEAK db -e "x" -pLEAK2
+/usr/bin/mysql -pLEAK db
+./mysql -pLEAK db
+sudo /usr/bin/mysqldump -pLEAK db
 SHAPES
 redact_lines() { # redact_lines FILE: the hook's redactor over each line
   REX_LEDGER_DIR=$BASE/shapes-data HISTFILE=/dev/null bash --rcfile <(printf 'source %q\n' "$ROOT/hooks/ledger.sh") -ic \
@@ -131,6 +181,44 @@ check "no shape leaks" '[[ $C != *LEAK* ]]' "$(grep LEAK <<<"$C")"
 printf '%s\n' 'git checkout task-implementation-notes' 'curl -d "token=x" http://keep "y"' 'echo TOKEN=$VAR' >"$BASE/plain"
 C=$(redact_lines "$BASE/plain")
 check "ordinary words are left alone" '[[ $C == *"task-implementation-notes"* && $C == *"http://keep \"y\""* && $C == *"TOKEN=\$VAR"* ]]' "$C"
+cat >"$BASE/plain2" <<'PLAIN'
+mkdir -pv a/b
+find /var/lib/mysql -print
+ls --color_mode auto
+sshpass -f file ssh -p 2222 h
+curl -H "Authorization: required" h
+curl -H "Authorization: $TOKENVARIABLE" h
+curl -H "Authorization: Bearer" h
+curl -H "Authorization: abc1" h
+curl --user-agent "Mozilla: 5" h
+git commit -m "fix token handling"
+mysql -u root -P3306 db
+PLAIN
+C=$(redact_lines "$BASE/plain2")
+check "commands without a secret come back unchanged" '[ "$C" = "$(cat "$BASE/plain2")" ]' "$(diff <(echo "$C") "$BASE/plain2")"
+cat >"$BASE/exact" <<'EXACT'
+sshpass -p fake-pass ssh -p 2222 h
+sshpass -P assphrase -p LEAK ssh h
+curl -d "{\"password\": \"one LEAK\"}" h
+curl -d '{"password": "one LEAK"}' h
+curl -u a:LEAK -U b:OTHER h
+mysql -pLEAK db -e "x" -pLEAK2 -P3306
+curl -u a:LEAK h; curl -u 'b:LEAK2' h
+tool --db_password 'one LEAK' x
+EXACT
+cat >"$BASE/exact.want" <<'EXACT'
+sshpass -p [REDACTED] ssh -p 2222 h
+sshpass -P assphrase -p [REDACTED] ssh h
+curl -d "{\"password\": \"[REDACTED]\"}" h
+curl -d '{"password": "[REDACTED]"}' h
+curl -u a:[REDACTED] -U b:[REDACTED] h
+mysql -p[REDACTED] db -e "x" -p[REDACTED] -P3306
+curl -u a:[REDACTED] h; curl -u 'b:[REDACTED]' h
+tool --db_password [REDACTED] x
+EXACT
+C=$(redact_lines "$BASE/exact")
+check "repeated flags, sshpass -P, JSON and ssh's own -p: only the secrets are replaced" \
+  '[ "$C" = "$(cat "$BASE/exact.want")" ]' "$(diff <(echo "$C") "$BASE/exact.want")"
 printf 'echo %s\n' "$(printf 'QUJD%.0s' $(seq 1 4000))" >"$BASE/long"
 t0=${EPOCHREALTIME/[.,]/}; redact_lines "$BASE/long" >/dev/null; t1=${EPOCHREALTIME/[.,]/}
 check "a 16 KB token is redacted in under 2 s" '[ $((t1 - t0)) -lt 2000000 ]' "$((t1 - t0)) us"
@@ -144,6 +232,45 @@ MATCH_WANT=b
 [ "${BASH_VERSINFO[0]}${BASH_VERSINFO[1]}" = 50 ] && MATCH_WANT= # read-only there: cannot be put back
 check "REPLY, BASH_REMATCH and \$_ survive the hook" \
   'grep -q "^reply=typed" "$BASE/vars/out" && grep -q "^match=$MATCH_WANT" "$BASE/vars/out" && grep -q "^last=y" "$BASE/vars/out"' "$(tail -n 20 "$BASE/vars/out")"
+printf '%s\n' '(exit 9)' 'false' 'true' 'exit' | run_shell status "PROMPT_COMMAND='echo \"pc-rc=\$?\"'
+PS1='[\$?]\$ '"
+check "\$? reaches the user's PROMPT_COMMAND and PS1" \
+  'grep -q "^pc-rc=9" "$BASE/status/out" && grep -q "^pc-rc=1" "$BASE/status/out" && grep -qF "[9]\$ false" "$BASE/status/out" && grep -qF "[1]\$ true" "$BASE/status/out"' "$(cat "$BASE/status/out")"
+printf '%s\n' 'echo u1' ' echo u-hidden' 'cd /' 'echo u2' 'exit' |
+  run_shell nounset 'set -u; HISTCONTROL=ignoreboth; PROMPT_COMMAND=(); export REX_BLOCK=block:fixture REX_LEDGER_IGNORE_DIRS=/nonexistent REX_LEDGER_IGNORE_CMDS=zz'
+C=$(cmds_of "$BASE/nounset/data")
+check "set -u: records, and no unbound variable" \
+  '[ "$C" = "$(printf "%s\n" "echo u1" "cd /" "echo u2")" ] && ! grep -q "unbound variable" "$BASE/nounset/out"' "$C $(cat "$BASE/nounset/out")"
+printf '%s\n' 'echo p1' 'false' 'exit' | run_shell posix 'set -o posix'
+check "set -o posix: records with the exit code" \
+  'grep "\"cmd\":\"false\"" "$BASE"/posix/data/commands/*.jsonl | grep -q "\"exit\":1," && [[ $(cmds_of "$BASE/posix/data") == *"echo p1"* ]]' "$(cat "$BASE/posix/out")"
+printf '%s\n' 'echo e1' 'echo e2' 'exit' | run_shell errexit 'set -e'
+C=$(cmds_of "$BASE/errexit/data")
+check "set -e with an empty store: the shell survives and records" '[ "$C" = "$(printf "%s\n" "echo e1" "echo e2")" ]' "$C $(cat "$BASE/errexit/out")"
+: >"$BASE/errexit-file"
+printf '%s\n' 'echo survived-e' 'exit' | run_shell errexit2 "set -e; export REX_LEDGER_DIR=$BASE/errexit-file/data"
+check "set -e with a store that cannot be created: the shell survives" 'grep -q "^survived-e" "$BASE/errexit2/out"' "$(cat "$BASE/errexit2/out")"
+printf '%s\n' 'echo ft1' 'ft_fn' 'echo ft2' 'exit' | run_shell functrace 'set -o functrace; ft_fn() { echo in-f; echo in-f2; }'
+C=$(cmds_of "$BASE/functrace/data")
+check "set -o functrace: each command is recorded once" '[ "$C" = "$(printf "%s\n" "echo ft1" ft_fn "echo ft2")" ]' "$C"
+printf '%s\n' 'echo fg-kept' 'exit' | run_shell failglob "shopt -s failglob; export REX_LEDGER_IGNORE_DIRS='/nonexistent/x*'"
+check "shopt -s failglob: records, and no \"no match\" error" \
+  '[ "$(cmds_of "$BASE/failglob/data")" = "echo fg-kept" ] && ! grep -q "no match" "$BASE/failglob/out"' "$(cat "$BASE/failglob/out")"
+printf '%s\n' 'echo al1' 'rm -rf -- "$REX_LEDGER_DIR"' 'echo al2' 'exit' |
+  run_shell alias "alias chmod='echo ALIASED-chmod'; mkdir() { echo WRAPPED-mkdir; command mkdir \"\$@\"; }"
+check "the user's chmod alias and mkdir wrapper are not used by the hook" \
+  '! grep -qE "ALIASED|WRAPPED" "$BASE/alias/out" && [[ $(cmds_of "$BASE/alias/data") == *"echo al2"* ]] && [ "$(file_mode "$BASE/alias/data/commands")" = 700 ]' "$(cat "$BASE/alias/out")"
+# lc_shell NAME < commands: a shell whose LC_ALL names a locale that is not installed.
+lc_shell() {
+  LC_ALL=xx_YY.UTF-8 REX_LEDGER_DIR=$BASE/$1/data bash --rcfile <(printf 'unset PROMPT_COMMAND\nHISTFILE=/dev/null\nsource %q\nPS1=\n' "$ROOT/hooks/ledger.sh") -i >"$BASE/$1.out" 2>&1
+}
+printf '%s\n' 'exit' | lc_shell lc0
+printf '%s\n' 'echo lc1' 'echo lc2' 'echo lc3' 'exit' | lc_shell lc3
+check "LC_ALL set to a missing locale: recording prints no extra setlocale warnings" \
+  '[ "$(grep -c setlocale "$BASE/lc3.out")" = "$(grep -c setlocale "$BASE/lc0.out")" ] && [ "$(cmds_of "$BASE/lc3/data" | wc -l)" -eq 3 ]' \
+  "$(grep -c setlocale "$BASE/lc3.out") warnings with 3 commands, $(grep -c setlocale "$BASE/lc0.out") with none"
+printf '%s\n' 'echo twice' 'exit' | run_shell twice "source $ROOT/hooks/ledger.sh"
+check "sourcing the hook twice records each command once" '[ "$(cmds_of "$BASE/twice/data")" = "echo twice" ]' "$(cmds_of "$BASE/twice/data")"
 printf '%s\n' 'echo semi' 'exit' | run_shell semi 'PROMPT_COMMAND="true;"'
 check "string PROMPT_COMMAND ending in ;" '[[ $(cmds_of "$BASE/semi/data") == *"echo semi"* ]] && ! grep -q "syntax error" "$BASE/semi/out"'
 printf '%s\n' 'PROMPT_COMMAND="$PROMPT_COMMAND; true"' 'echo one' 'echo two' 'exit' | run_shell late 'PROMPT_COMMAND="true"'
@@ -173,6 +300,13 @@ C=$(cmds_of "$BASE/hide2/data")
 check "ignorespace: hidden skipped, shown recorded" '[[ $C != *hidden* && $C == *shown-a* && $C != *old2* ]]' "$C"
 printf '%s\n' ' echo hidden-opt' 'exit' | run_shell hide3 'HISTCONTROL=ignorespace; export REX_LEDGER_HIDDEN=1'
 check "REX_LEDGER_HIDDEN=1 opts in to hidden lines" '[[ $(cmds_of "$BASE/hide3/data") == *hidden-opt* ]]'
+printf '%s\n' 'echo hi-1' 'ls -d /' 'echo hi-2' 'set +o history' 'echo nohist-1' 'echo nohist-2' 'exit' | run_shell histign "HISTIGNORE='ls *'"
+C=$(cmds_of "$BASE/histign/data")
+check "HISTIGNORE and set +o history: unsaved lines are not recorded, nothing stale" \
+  '[ "$C" = "$(printf "%s\n" "echo hi-1" "echo hi-2" "set +o history")" ]' "$C"
+printf '%s\n' 'echo k1' 'echo k2' 'echo k3' 'echo k4' ' echo hidden-k' 'echo k5' 'exit' | run_shell histfull 'HISTSIZE=3; HISTCONTROL=ignorespace'
+C=$(cmds_of "$BASE/histfull/data")
+check "a full history list (HISTSIZE=3): every shown command, no hidden one" '[ "$C" = "$(printf "echo k%s\n" 1 2 3 4 5)" ]' "$C"
 
 echo "== opt-out lists"
 printf '%s\n' 'pass show x' 'echo kept' 'cd /var/tmp' 'echo in-ignored-dir' 'exit' |
@@ -180,6 +314,79 @@ printf '%s\n' 'pass show x' 'echo kept' 'cd /var/tmp' 'echo in-ignored-dir' 'exi
 C=$(cmds_of "$BASE/ign/data")
 check "ignored command is not recorded" '[[ $C != *"pass show"* && $C == *"echo kept"* ]]' "$C"
 check "ignored directory is not recorded" '[[ $C != *in-ignored-dir* ]]' "$C"
+printf '%s\n' 'zzsecret a' '/opt/bin/zzsecret b' 'zzsecretx kept-similar' 'echo zzsecret kept-arg' 'exit' | run_shell igncmd 'export REX_LEDGER_IGNORE_CMDS="other	zzsecret"'
+C=$(cmds_of "$BASE/igncmd/data")
+check "ignored commands: by name or path, not a longer name or an argument" \
+  '[ "$C" = "$(printf "%s\n" "zzsecretx kept-similar" "echo zzsecret kept-arg")" ]' "$C"
+mkdir -p "$BASE/igd/priv/sub" "$BASE/igd/privx" "$BASE/igd/with space" "$BASE/igd/home/hid/deep" "$BASE/igd/[ab]" "$BASE/igd/a"
+printf '%s\n' "cd '$BASE/igd/priv/sub'" 'echo in-priv' "cd '$BASE/igd/privx'" 'echo privx-kept' "cd '$BASE/igd/with space'" 'echo in-space' \
+  'cd ~/hid/deep' 'echo in-tilde' "cd '$BASE/igd/[ab]'" 'echo in-glob-dir' 'cd /' 'echo root-kept' 'exit' |
+  run_shell igd "HOME='$BASE/igd/home'; export REX_LEDGER_IGNORE_DIRS='$BASE/igd/priv/:$BASE/igd/with space:~/hid:$BASE/igd/[ab]'"
+C=$(cmds_of "$BASE/igd/data")
+check "ignored directories: trailing slash, spaces, ~ and below; a sibling with the same prefix is kept" \
+  '[[ $C != *in-priv* && $C != *in-space* && $C != *in-tilde* && $C == *privx-kept* && $C == *root-kept* ]]' "$C"
+check "an ignored directory with glob characters in its name is not expanded" '[[ $C != *in-glob-dir* ]]' "$C"
+mkdir -p "$BASE/ignreal/in" "$BASE/ignother"
+ln -s "$BASE/ignreal" "$BASE/ignlink"
+printf '%s\n' "cd '$BASE/ignlink/in'" 'echo via-symlink' "cd '$BASE/ignother'" 'echo ign-kept' 'exit' |
+  run_shell ignsym "export REX_LEDGER_IGNORE_DIRS='$BASE/ignreal'"
+C=$(cmds_of "$BASE/ignsym/data")
+check "an ignored directory reached through a symlink is not recorded" '[[ $C != *via-symlink* && $C == *ign-kept* ]]' "$C"
+printf '%s\n' "cd '$BASE/ignreal/in'" 'echo at-target' "cd '$BASE/ignother'" 'echo ign-kept' 'exit' |
+  run_shell ignsym2 "export REX_LEDGER_IGNORE_DIRS='$BASE/ignlink'"
+C=$(cmds_of "$BASE/ignsym2/data")
+check "an ignored symlink's target directory is not recorded" '[[ $C != *at-target* && $C == *ign-kept* ]]' "$C"
+
+echo "== store location, modes and settings"
+mkdir -p "$BASE/rel-cwd/sub"
+(cd "$BASE/rel-cwd" && printf '%s\n' 'echo rel1' 'cd sub' 'echo rel2' 'exit' | run_shell rel 'export REX_LEDGER_DIR=reldata')
+C=$(cmds_of "$BASE/rel-cwd/reldata")
+check "a relative REX_LEDGER_DIR stays where the shell started" '[[ $C == *rel1*rel2* ]] && [ ! -e "$BASE/rel-cwd/sub/reldata" ]' "$C"
+mkdir -p "$BASE/symreal"
+ln -s "$BASE/symreal" "$BASE/symlink"
+printf '%s\n' 'echo sym1' 'exit' | run_shell symstore "umask 022; export REX_LEDGER_DIR=$BASE/symlink/deep/data"
+check "symlinked store with umask 022: records land in the target, new directories 700, day file 600" \
+  '[ "$(cmds_of "$BASE/symreal/deep/data")" = "echo sym1" ] && [ "$(file_mode "$BASE/symreal/deep")" = 700 ] && [ "$(file_mode "$BASE/symreal/deep/data/commands")" = 700 ] && [ "$(file_mode "$BASE"/symreal/deep/data/commands/*.jsonl)" = 600 ]'
+mkdir -p "$BASE/loose/data/commands"
+: >"$BASE/loose/data/commands/2020-01-01.jsonl"
+chmod 755 "$BASE/loose/data" "$BASE/loose/data/commands"
+chmod 644 "$BASE/loose/data/commands/2020-01-01.jsonl"
+printf '%s\n' 'exit' | run_shell loose ''
+check "an existing store with loose modes is tightened to 700/600 on load" \
+  '[ "$(file_mode "$BASE/loose/data")" = 700 ] && [ "$(file_mode "$BASE/loose/data/commands")" = 700 ] && [ "$(file_mode "$BASE/loose/data/commands/2020-01-01.jsonl")" = 600 ]'
+mkdir -p "$BASE/ro"
+chmod 500 "$BASE/ro"
+printf '%s\n' 'echo ro1' 'echo "rc=$?"' 'exit' | run_shell rostore "export REX_LEDGER_DIR=$BASE/ro/data"
+chmod 700 "$BASE/ro"
+check "an unwritable store: no error output, \$? untouched" \
+  'grep -q "^rc=0" "$BASE/rostore/out" && ! grep -qiE "permission denied|no such file" "$BASE/rostore/out"' "$(cat "$BASE/rostore/out")"
+if [ -c /dev/full ]; then
+  mkdir -p "$BASE/full/data/commands"
+  ln -s /dev/full "$BASE/full/data/commands/$(date +%Y-%m-%d).jsonl"
+  printf '%s\n' 'echo full1' 'echo "rc=$?"' 'exit' | run_shell full ''
+  check "a full disk (day file is /dev/full): no error output, \$? untouched" \
+    'grep -q "^rc=0" "$BASE/full/out" && ! grep -qi "no space" "$BASE/full/out"' "$(cat "$BASE/full/out")"
+else
+  echo "skip  full disk (no /dev/full)"
+fi
+printf '%s\n' 'echo cap-leading-zero' 'exit' | run_shell cap08 'export REX_LEDGER_MAX_CMD=08'
+printf '%s\n' 'echo cap-too-many-digits' 'exit' | run_shell caphuge 'export REX_LEDGER_MAX_CMD=99999999999999999999'
+check "REX_LEDGER_MAX_CMD with a leading zero or too many digits falls back to the default" \
+  '[ "$(cmds_of "$BASE/cap08/data")" = "echo cap-leading-zero" ] && [ "$(cmds_of "$BASE/caphuge/data")" = "echo cap-too-many-digits" ] && ! grep -qE "too great for base|integer exp" "$BASE/cap08/out" "$BASE/caphuge/out"' \
+  "$(cat "$BASE/cap08/out" "$BASE/caphuge/out")"
+# ps_AF writes the decimal point of EPOCHREALTIME as U+066B. Needs glibc's
+# localedef and locale sources; skipped elsewhere.
+mkdir -p "$BASE/loc"
+if localedef -i ps_AF -f UTF-8 "$BASE/loc/ps_AF.UTF-8" >/dev/null 2>&1 &&
+  [[ $(LOCPATH=$BASE/loc LC_ALL=ps_AF.UTF-8 bash -c 'echo "$EPOCHREALTIME"' 2>/dev/null) != *[.,]* ]]; then
+  printf '%s\n' 'echo radix-1' 'echo radix-2' 'exit' |
+    LOCPATH=$BASE/loc LC_ALL=ps_AF.UTF-8 REX_LEDGER_DIR=$BASE/radix/data bash --rcfile <(printf 'unset PROMPT_COMMAND\nHISTFILE=/dev/null\nsource %q\nPS1=\n' "$ROOT/hooks/ledger.sh") -i >"$BASE/radix.out" 2>&1
+  C=$(cmds_of "$BASE/radix/data")
+  check "a locale whose decimal point is neither . nor , still records" \
+    '[ "$C" = "$(printf "%s\n" "echo radix-1" "echo radix-2")" ] && ! grep -q "arithmetic" "$BASE/radix.out"' "$C $(cat -v "$BASE/radix.out")"
+else
+  echo "skip  decimal point locale (cannot build ps_AF.UTF-8 with localedef)"
+fi
 
 echo "== byte caps and concurrency"
 EMOJI=$(printf '\xf0\x9f\x98\x80%.0s' $(seq 1 1909))
@@ -220,6 +427,18 @@ source $BP"
   C=$(cmds_of "$BASE/bp/data")
   check "upstream bash-preexec" '[[ $C == *via-bp* && $C == *via-bp-2* ]]' "$C"
   check "bash-preexec: hidden line not recorded, no stale history" '[[ $C != *hidden-bp* && $C != *old2* ]]' "$C"
+  printf '%s\n' 'echo bp-a' 'ls -d /' 'echo bp-b' 'set +o history' 'echo bp-nohist' 'exit' | run_shell bp-stale "HISTIGNORE='ls *'
+source $BP"
+  C=$(cmds_of "$BASE/bp-stale/data")
+  check "bash-preexec: a line kept out of history (HISTIGNORE, set +o history) is not recorded as the line before it" \
+    '[ "$C" = "$(printf "%s\n" "echo bp-a" "echo bp-b" "set +o history")" ]' "$C"
+  printf '%s\n' 'echo bp-first' 'set +o history' 'echo bp-nohist' 'exit' | run_shell bp-nohist "source $BP"
+  C=$(cmds_of "$BASE/bp-nohist/data")
+  check "bash-preexec: set +o history without HISTIGNORE records nothing stale" '[ "$C" = "$(printf "%s\n" "echo bp-first" "set +o history")" ]' "$C"
+  printf '%s\n' 'echo bp-dup' 'echo bp-dup' 'exit' | run_shell bp-dup "HISTCONTROL=ignoredups
+source $BP"
+  C=$(cmds_of "$BASE/bp-dup/data")
+  check "bash-preexec: an ignoredups repeat is still recorded (its history line is the right text)" '[ "$(grep -c bp-dup <<<"$C")" = 2 ]' "$C"
 
   mkdir -p "$BASE/bp-empty/destination"
   printf '%s\n' "cd -- \"$BASE/bp-empty/destination\"" '' 'echo after-blank' 'exit' |
@@ -315,6 +534,18 @@ PY'
   C=$(cmds_of "$BASE/zsh-shapes/data")
   check "zsh: newer redaction shapes" '[[ $C == *"--api-key=[REDACTED] x"* && $C != *LEAK* ]]' "$C"
 
+  redact_lines_zsh() { # the same as redact_lines, in zsh
+    REX_LEDGER_DIR=$BASE/zsh-shapes-data zsh -f -i -c \
+      'source "$1"; while IFS= read -r l; do __rl_redact "$l"; print -r -- "$REPLY"; done <"$2"' _ "$ROOT/hooks/ledger.sh" "$1" 2>/dev/null
+  }
+  C=$(redact_lines_zsh "$BASE/shapes")
+  check "zsh: every shape line came back and none leaks" '[ "$(wc -l <<<"$C")" = "$(wc -l <"$BASE/shapes")" ] && [[ $C != *LEAK* ]]' "$(grep LEAK <<<"$C")"
+  C=$(redact_lines_zsh "$BASE/plain2")
+  check "zsh: commands without a secret come back unchanged" '[ "$C" = "$(cat "$BASE/plain2")" ]' "$(diff <(echo "$C") "$BASE/plain2")"
+  C=$(redact_lines_zsh "$BASE/exact")
+  check "zsh: repeated flags, sshpass -P, JSON and ssh's own -p: only the secrets are replaced" \
+    '[ "$C" = "$(cat "$BASE/exact.want")" ]' "$(diff <(echo "$C") "$BASE/exact.want")"
+
   printf '%s\n' 'export MY_TOKEN=visible-value' 'exit' | run_zsh zsh-noredact 'export REX_LEDGER_REDACT=0'
   check "zsh: REX_LEDGER_REDACT=0 keeps the text" '[[ $(cmds_of "$BASE/zsh-noredact/data") == *visible-value* ]]'
 
@@ -332,6 +563,26 @@ PY'
     run_zsh zsh-ign 'export REX_LEDGER_IGNORE_CMDS="pass gpg"; export REX_LEDGER_IGNORE_DIRS=/usr/bin:/var/tmp'
   C=$(cmds_of "$BASE/zsh-ign/data")
   check "zsh: ignored command and directory are not recorded" '[[ $C != *"pass show"* && $C == *"echo kept"* && $C != *in-ignored-dir* ]]' "$C"
+
+  printf '%s\n' "cd '$BASE/ignlink/in'" 'echo via-symlink' "cd '$BASE/ignother'" 'echo ign-kept' 'exit' |
+    run_zsh zsh-ignsym "export REX_LEDGER_IGNORE_DIRS='$BASE/ignreal'"
+  C=$(cmds_of "$BASE/zsh-ignsym/data")
+  check "zsh: an ignored directory reached through a symlink is not recorded" '[[ $C != *via-symlink* && $C == *ign-kept* ]]' "$C"
+  printf '%s\n' "cd '$BASE/ignreal/in'" 'echo at-target' "cd '$BASE/ignother'" 'echo ign-kept' 'exit' |
+    run_zsh zsh-ignsym2 "export REX_LEDGER_IGNORE_DIRS='$BASE/ignlink'"
+  C=$(cmds_of "$BASE/zsh-ignsym2/data")
+  check "zsh: an ignored symlink's target directory is not recorded" '[[ $C != *at-target* && $C == *ign-kept* ]]' "$C"
+  mkdir -p "$BASE/zsh-rel-cwd/sub"
+  (cd "$BASE/zsh-rel-cwd" && printf '%s\n' 'echo rel1' 'cd sub' 'echo rel2' 'exit' | run_zsh zsh-rel 'export REX_LEDGER_DIR=reldata')
+  C=$(cmds_of "$BASE/zsh-rel-cwd/reldata")
+  check "zsh: a relative REX_LEDGER_DIR stays where the shell started" '[[ $C == *rel1*rel2* ]] && [ ! -e "$BASE/zsh-rel-cwd/sub/reldata" ]' "$C"
+  printf '%s\n' 'echo al1' 'rm -rf -- "$REX_LEDGER_DIR"' 'echo al2' 'exit' |
+    run_zsh zsh-alias "alias chmod='echo ALIASED-chmod'; mkdir() { echo WRAPPED-mkdir; command mkdir \"\$@\"; }"
+  check "zsh: the user's chmod alias and mkdir wrapper are not used by the hook" \
+    '! grep -qE "ALIASED|WRAPPED" "$BASE/zsh-alias/out" && [[ $(cmds_of "$BASE/zsh-alias/data") == *"echo al2"* ]] && [ "$(file_mode "$BASE/zsh-alias/data/commands")" = 700 ]' "$(cat "$BASE/zsh-alias/out")"
+  printf '%s\n' 'echo cap-leading-zero' 'exit' | run_zsh zsh-cap08 'export REX_LEDGER_MAX_CMD=08'
+  check "zsh: REX_LEDGER_MAX_CMD with a leading zero falls back to the default" \
+    '[ "$(cmds_of "$BASE/zsh-cap08/data")" = "echo cap-leading-zero" ] && ! grep -q "\"trunc\":true" "$BASE"/zsh-cap08/data/commands/*.jsonl' "$(cat "$BASE/zsh-cap08/err")"
 
   printf '%s\n' 'echo as-agent' 'exit' | run_zsh zsh-agent 'export CLAUDECODE=1'
   check "zsh: agent var detected across space-separated REX_LEDGER_AGENT_VARS" 'python3 -I - "$BASE/zsh-agent/data" <<'\''PY'\''

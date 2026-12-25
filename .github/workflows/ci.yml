@@ -42,6 +42,7 @@ jobs:
           bash -n scripts/e2e
           bash -n tests/minimal-path-e2e.sh
           bash -n tests/install.sh
+          bash -n tests/store-e2e.sh
           bash tests/hook.sh
           bash tests/install.sh
           BASH

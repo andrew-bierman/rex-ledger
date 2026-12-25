@@ -49,12 +49,14 @@ function M.tail(session_id, block_id, max_bytes, cmd, transform)
   local text = first.content or ""
   local total = first.total or #text
   local truncated = false
+  local partial = false -- the text read starts inside a line
   if first.id and total > #text then
     -- Only the head fit in the first chunk. Read the tail by byte offset.
     -- `rex api describe com.superlogical.terminal.blob_read`: offset counts raw
     -- bytes, but max_bytes counts the JSON-encoded reply (a newline costs two),
     -- so ask for the largest reply and keep reading until eof.
     local offset = math.max(0, total - max_bytes - LOOKBACK)
+    partial = offset > 0
     local parts = {}
     for _ = 1, 4 do
       local blob, berr = rex.call(TERMINAL .. ".blob_read", {
@@ -73,12 +75,18 @@ function M.tail(session_id, block_id, max_bytes, cmd, transform)
   end
   if transform then text = transform(text) end
   if truncated then
+    -- Nothing is cut when redaction shrank the text to fit, and a cut right
+    -- after a newline leaves a whole first line: neither is a partial line.
+    local cut = #text - max_bytes
+    if cut > 0 then partial = text:sub(cut, cut) ~= "\n" end
     text = text:sub(-max_bytes)
     -- The cut can land inside a UTF-8 character or a line. Drop the partial
     -- line, unless it is most of what there is (one very long line).
-    text = text:gsub("^[\128-\191]+", "")
-    local whole = text:gsub("^[^\n]*\n", "", 1)
-    if #whole * 2 >= #text then text = whole end
+    if partial then
+      text = text:gsub("^[\128-\191]+", "")
+      local whole = text:gsub("^[^\n]*\n", "", 1)
+      if #whole * 2 >= #text then text = whole end
+    end
   end
   local anchored = false
   local first_line = cmd and cmd:match("^[^\n]*")

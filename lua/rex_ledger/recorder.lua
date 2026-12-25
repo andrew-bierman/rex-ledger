@@ -17,6 +17,9 @@ local M = {}
 local MAX_DONE = 5000 -- remembered command ids (a ring: oldest forgotten first)
 local MAX_QUEUE = 50 -- unsnippeted commands remembered per block
 
+-- Data directories this process already records, so a second run() is a no-op.
+local running = {}
+
 -- ignored(cfg, rec): the command's first word or directory is on an opt-out list.
 function M.ignored(cfg, rec)
   local word = (rec.cmd or ""):match("^%s*(%S+)")
@@ -64,6 +67,9 @@ end
 -- run registers the handler. Top-level script code was seen to run twice in
 -- one `rex do` process (docs do not say why), so `done` makes a second
 -- registration harmless: a command is snippeted at most once.
+-- `done` belongs to one run() call, so it cannot see what an earlier call
+-- snippeted: a second run() for the same directory would add a second handler
+-- with its own poller and write every snippet twice. `running` stops that.
 function M.run(cfg)
   if not cfg.snippets then
     rex.log("info", "rex-ledger: snippets are switched off (snippets=false); recorder not started") -- docs: reference/lua rex.log
@@ -72,6 +78,10 @@ function M.run(cfg)
   for _, pat in ipairs(cfg.redact_patterns or {}) do
     local bad = redact.check_pattern(pat)
     if bad then error("rex-ledger: redact_patterns entry '" .. pat .. "' is not a valid Lua pattern: " .. bad, 0) end
+  end
+  if running[cfg.dir] then
+    rex.log("info", "rex-ledger: the recorder is already running in this process for " .. cfg.dir .. "; not started again")
+    return
   end
   -- The recorder never sees setup{}; show what it is actually running with.
   rex.log("info", string.format(
@@ -84,6 +94,7 @@ function M.run(cfg)
   if pruned.commands + pruned.snippets > 0 then
     rex.log("info", string.format("rex-ledger: pruned %d command and %d snippet day files", pruned.commands, pruned.snippets))
   end
+  running[cfg.dir] = true
   local poller = store.poller(cfg)
   local pending = {} -- block id -> queue (array) of command records not yet snippeted
   local done = ring(MAX_DONE) -- command id -> true
@@ -111,7 +122,7 @@ function M.run(cfg)
       return
     end
     local text = snip.text
-    local wrote, werr = store.append(cfg, "snippets", rec._day, {
+    local row = {
       v = 1,
       kind = "snippet",
       cmd_id = rec.id,
@@ -128,7 +139,13 @@ function M.run(cfg)
       total = snip.total,
       bytes = #text,
       text = text,
-    })
+    }
+    local wrote, werr = store.append(cfg, "snippets", rec._day, row)
+    if not wrote and store.private_tree(cfg) then
+      -- The data directory was deleted under the recorder. The hook makes its
+      -- own directory again; do the same here instead of failing until a restart.
+      wrote, werr = store.append(cfg, "snippets", rec._day, row)
+    end
     if not wrote then
       rex.log("warn", "rex-ledger: cannot write snippet: " .. tostring(werr)) -- docs: reference/lua rex.log
     else
@@ -143,7 +160,9 @@ function M.run(cfg)
   rex.on("terminal.pwd_changed", function(ctx)
     if not ctx.block_id then return end
     for _, rec in ipairs(poller:poll()) do
-      if rec.block and not done.has(rec.id) then
+      -- A row without a command text is no ledger entry (search skips it too),
+      -- so a snippet for it could never be shown.
+      if rec.block and type(rec.cmd) == "string" and not done.has(rec.id) then
         local q = pending[rec.block]
         if not q then
           q = {}
@@ -159,7 +178,14 @@ function M.run(cfg)
     -- One prompt, possibly several finished commands (a prompt returned late,
     -- or events were coalesced). Every one gets a snippet; all but the newest
     -- are marked late, because the pane now shows the newest one's output too.
-    for i, rec in ipairs(q) do snippet(ctx, rec, i < #q) end
+    -- A record that makes snippet() raise (a hand-written row with a `cmd` that
+    -- is not a string) must not take the rest of the queue with it.
+    for i, rec in ipairs(q) do
+      local fine, why = pcall(snippet, ctx, rec, i < #q)
+      if not fine then
+        rex.log("warn", "rex-ledger: no snippet for " .. tostring(rec.id) .. ": " .. tostring(why))
+      end
+    end
   end)
 end
 
