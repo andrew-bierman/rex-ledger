@@ -40,7 +40,7 @@ Filters: `query` matches the command or directory, case-insensitively. `failed=t
 
 `ledger_search` offers **Put on this pane's prompt** (types the command, does not run it) and **Run in this pane...** (asks again, with the full command and both directories on screen, before pressing Enter). `ledger_rerun` only types unless `enter=true`.
 
-Before Enter, the prompt line is cleared, so text already on it does not run. The pane is checked again after you confirm.
+Before Enter, the prompt line is cleared, so text already on it does not run. This does not hold when the shell is waiting at a continuation prompt (`>`) or the line editor is in vi mode: there the pending text runs together with the command, so leave `enter` off in those cases. The pane is checked again after you confirm.
 
 A command with several lines or tabs is pasted, and stays on the prompt until you press Enter. It is refused when the pane is not ready for a bracketed paste. Commands with any other control character (carriage return, ESC...) are never typed, not even with `force=true`.
 

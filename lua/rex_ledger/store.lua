@@ -41,27 +41,72 @@ local function window_days(cfg, days, now)
   return out
 end
 
+-- lines iterates over the non-empty lines of data. It looks for the newlines
+-- with a plain find: in this Rex build (1.0.1) a pattern gives up with
+-- "pattern/input too complex" after about a million steps, so
+-- gmatch("[^\n]+") raises on one line of 1 MB (a run of garbage after a crash,
+-- a very large snippet) and takes every search of that file with it.
+local function lines(data)
+  local pos = 1
+  return function()
+    while pos <= #data do
+      local nl = data:find("\n", pos, true) or (#data + 1)
+      local line = data:sub(pos, nl - 1)
+      pos = nl + 1
+      if line ~= "" then return line end
+    end
+    return nil
+  end
+end
+
+-- last_newline returns the index of the last "\n" in data at or before `from`
+-- (default: the end), or nil. It walks back from there instead of matching
+-- "^.*()\n", which hits the same pattern limit once a day file nears 1 MB.
+local function last_newline(data, from)
+  for i = from or #data, 1, -1 do
+    if data:byte(i) == 10 then return i end
+  end
+  return nil
+end
+
+-- missing: an io.open error that only says the file is not there. Any other
+-- (permission denied, say) means there is a file that cannot be read.
+local function missing(err) return tostring(err):lower():find("no such file", 1, true) ~= nil end
+
+-- The types of the fields that readers compare, add up or call string methods
+-- on. A line can be valid JSON and still hold something else there (a hand
+-- edit, another writer). Such a field is read as absent, so one odd row cannot
+-- raise in every search, in the recorder's poller or half-way through a forget.
+local FIELD_TYPES = {
+  ts = "number", dur_ms = "number", exit = "number",
+  id = "string", cmd = "string", cwd = "string", host = "string", actor = "string",
+}
+
 local function decode(line)
   if line == "" then return nil end
   -- docs: reference/lua rex.json.decode
   local ok, v = pcall(rex.json.decode, line)
   if not ok or type(v) ~= "table" then return nil end
+  for field, want in pairs(FIELD_TYPES) do
+    if v[field] ~= nil and type(v[field]) ~= want then v[field] = nil end
+  end
   return v
 end
 
 -- read_file returns the decoded records of one file in file order, and how
 -- many lines it had to skip. Lines that do not parse (a torn write, a hand
--- edit) are skipped, but counted so callers can say so.
+-- edit) are skipped, but counted so callers can say so. A file that is there
+-- but cannot be opened counts as one skipped line; a missing one is normal.
 local function read_file(path, day)
-  local f = io.open(path, "r")
-  if not f then return {}, 0 end
+  local f, err = io.open(path, "r")
+  if not f then return {}, missing(err) and 0 or 1 end
   -- Read the whole file and split it ourselves. In this Rex build (preview.22)
   -- f:lines() cuts a line longer than 4096 bytes into pieces, and snippet
   -- records are longer than that.
   local data = f:read("*a") or ""
   f:close()
   local out, skipped = {}, 0
-  for line in data:gmatch("[^\n]+") do
+  for line in lines(data) do
     local rec = decode(line)
     if rec then
       rec._day = day
@@ -165,13 +210,15 @@ end
 
 -- list_days returns the day names (YYYY-MM-DD) that have a file of this kind.
 -- There is no directory listing in the Lua standard library, so `ls` runs.
-function M.list_days(cfg, kind)
+-- With suffix ".tmp" it lists the days that have a leftover of a rewrite
+-- instead (rewrite_without writes DAY.jsonl.tmp; a killed one leaves it there).
+function M.list_days(cfg, kind, suffix)
   local r = rex.exec({ "ls", "-1", cfg.dir .. "/" .. kind })
   local days = {}
   if r == nil or not r.ok then return days end
   for name in r.stdout:gmatch("[^\n]+") do
-    local day = name:match("^(%d%d%d%d%-%d%d%-%d%d)%.jsonl$")
-    if day then days[#days + 1] = day end
+    local day, rest = name:match("^(%d%d%d%d%-%d%d%-%d%d)%.jsonl(.*)$")
+    if day and rest == (suffix or "") then days[#days + 1] = day end
   end
   return days
 end
@@ -199,23 +246,47 @@ function M.prune(cfg)
       for _, day in ipairs(M.list_days(cfg, kind)) do
         if day < cutoff and os.remove(M.path(cfg, kind, day)) then res[kind] = res[kind] + 1 end
       end
+      -- What a killed rewrite left behind holds rows of that day: it goes too.
+      for _, day in ipairs(M.list_days(cfg, kind, ".tmp")) do
+        if day < cutoff then os.remove(M.path(cfg, kind, day) .. ".tmp") end
+      end
     end
   end
   res.view = M.clean_view(cfg)
   return res
 end
 
--- view_path is the file the output action shows for a command.
+-- view_path is the file the output action shows for a command. The prefix
+-- marks it as written here: view_dir is an option and may be a directory with
+-- other files in it, so clean_view and forget delete by name, never the lot.
 function M.view_path(cfg, id)
+  return cfg.view_dir .. "/rex-ledger-" .. id:gsub("[^%w%.%-_]", "_") .. ".txt"
+end
+
+-- Before the prefix, view files were named ID.txt. Those are still cleaned up
+-- when the name has the shape of a hook id (host.pid.start_ms).
+local OLD_VIEW = "*.[0-9]*." .. string.rep("[0-9]", 13) .. ".txt"
+local VIEW_FILES = { "(", "-name", "rex-ledger-*.txt", "-o", "-name", OLD_VIEW, ")" }
+
+local function old_view_path(cfg, id)
+  if not id:find("%.%d+%." .. string.rep("%d", 13) .. "$") then return nil end
   return cfg.view_dir .. "/" .. id:gsub("[^%w%.%-_]", "_") .. ".txt"
 end
 
--- clean_view deletes files older than a day from the output view directory
--- and returns how many it removed.
+-- find_view runs find over the view files in view_dir with the given tests.
+local function find_view(cfg, tests)
+  local argv = { "find", cfg.view_dir, "-maxdepth", "1", "-type", "f" }
+  for _, a in ipairs(VIEW_FILES) do argv[#argv + 1] = a end
+  for _, a in ipairs(tests) do argv[#argv + 1] = a end
+  -- docs: reference/lua rex.exec
+  return rex.exec(argv)
+end
+
+-- clean_view deletes view files older than a day from the output view
+-- directory and returns how many it removed.
 function M.clean_view(cfg)
   local n = 0
-  -- docs: reference/lua rex.exec
-  local r = rex.exec({ "find", cfg.view_dir, "-maxdepth", "1", "-type", "f", "-mtime", "+0", "-print", "-delete" })
+  local r = find_view(cfg, { "-mtime", "+0", "-print", "-delete" })
   if r and r.ok then
     for _ in r.stdout:gmatch("[^\n]+") do n = n + 1 end
   end
@@ -223,9 +294,10 @@ function M.clean_view(cfg)
 end
 
 -- read_from returns the bytes of a file from a 0-based offset ("" when it is gone).
+-- When the file is there but cannot be opened, the error is the second result.
 local function read_from(path, offset)
-  local f = io.open(path, "r")
-  if not f then return "" end
+  local f, err = io.open(path, "r")
+  if not f then return "", not missing(err) and err or nil end
   f:seek("set", offset)
   local data = f:read("*a") or ""
   f:close()
@@ -237,16 +309,26 @@ end
 -- The file is rewritten next to the original and renamed over it; with dry
 -- nothing is written. Raises, leaving the original alone, when any step fails.
 local function rewrite_without(path, drop, dry)
-  local data = read_from(path, 0)
-  local complete = data:match("^.*()\n") or 0 -- a partial last line is copied below
+  local data, rerr = read_from(path, 0)
+  -- Not "nothing matches": the rows are still in there.
+  if rerr then error("rex-ledger: cannot read " .. path .. ": " .. tostring(rerr), 0) end
+  local complete = last_newline(data) or 0 -- a partial last line is copied below
   local keep, dropped = {}, 0
-  for line in data:sub(1, complete):gmatch("[^\n]+") do
+  for line in lines(data:sub(1, complete)) do
     local rec = decode(line)
     if rec and drop(rec) then
       dropped = dropped + 1
     else
       keep[#keep + 1] = line .. "\n"
     end
+  end
+  -- A last line without its newline is a write in progress, unless it already
+  -- parses: then it is a whole record (a hand edit dropped the newline) that
+  -- search shows, so forget must be able to drop it too.
+  local tail = decode(data:sub(complete + 1))
+  if tail and drop(tail) then
+    dropped = dropped + 1
+    complete = #data
   end
   if dropped == 0 or dry then return dropped end
   local tmp = path .. ".tmp"
@@ -304,12 +386,20 @@ function M.forget(cfg, match, opts)
         res.files = res.files + 1
       end
     end
+    if opts.all and not opts.dry then
+      -- "All" includes the rows in what a killed rewrite left behind.
+      for _, day in ipairs(M.list_days(cfg, kind, ".tmp")) do os.remove(M.path(cfg, kind, day) .. ".tmp") end
+    end
   end
   if not opts.dry then
     if opts.all then
-      rex.exec({ "find", cfg.view_dir, "-maxdepth", "1", "-type", "f", "-name", "*.txt", "-delete" })
+      find_view(cfg, { "-delete" })
     else
-      for id in pairs(ids) do os.remove(M.view_path(cfg, id)) end
+      for id in pairs(ids) do
+        os.remove(M.view_path(cfg, id))
+        local old = old_view_path(cfg, id)
+        if old then os.remove(old) end
+      end
     end
   end
   return res, ids
@@ -345,9 +435,9 @@ local function end_ms(rec) return (rec.ts or 0) + (rec.dur_ms or 0) end
 
 -- Last whole line of data, with its newline ("" when there is none).
 local function last_line(data)
-  local stop = data:match("^.*()\n")
+  local stop = last_newline(data)
   if not stop then return "" end
-  local start = data:sub(1, stop - 1):match("^.*()\n") or 0
+  local start = last_newline(data, stop - 1) or 0
   return data:sub(start + 1, stop)
 end
 
@@ -359,8 +449,8 @@ function M.poller(cfg)
     local path = M.path(cfg, "commands", day)
     local data = read_from(path, 0)
     if data ~= "" then
-      self.seen[path] = { offset = data:match("^.*()\n") or 0, line = last_line(data) }
-      for line in data:gmatch("[^\n]+") do
+      self.seen[path] = { offset = last_newline(data) or 0, line = last_line(data) }
+      for line in lines(data) do
         local rec = decode(line)
         if rec and rec.kind == "command" then self.newest = math.max(self.newest, end_ms(rec)) end
       end
@@ -384,10 +474,10 @@ function Poller:poll()
       data = data:sub(#seen.line + 1)
     end
     -- Only whole lines; a partial last line is picked up next time.
-    local last = data:match("^.*()\n")
+    local last = last_newline(data)
     if last then
       self.seen[path] = { offset = seen.offset + last, line = last_line(data) }
-      for line in data:sub(1, last):gmatch("[^\n]+") do
+      for line in lines(data:sub(1, last)) do
         local rec = decode(line)
         if rec and rec.kind == "command" and rec.id and not (rewritten and end_ms(rec) <= self.newest) then
           rec._day = day

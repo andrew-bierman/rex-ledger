@@ -95,7 +95,9 @@ end
 -- Separators for list options given as one string (`rex do recorder.lua
 -- ignore_dirs=/a:/b`), the same as in their env vars.
 local LISTS = { redact_patterns = "\n", ignore_cmds = "%s", ignore_dirs = ":", pager = "%s" }
-local MINIMUM = { days = 1, limit = 1, snippet_bytes = 1 }
+local MINIMUM = { days = 1, limit = 1, snippet_bytes = 1,
+  -- The same floor their env vars have (env_number above).
+  retention_days = 0, snippet_retention_days = 0, max_snippets_per_day = 0 }
 
 -- merge returns defaults() with the keys of `opts` laid over them. Raises on
 -- unknown options and on values of the wrong type.
@@ -107,7 +109,22 @@ function M.merge(opts)
     if cfg[k] ~= nil and type(v) ~= type(cfg[k]) then
       error(string.format("rex-ledger: option %s must be a %s, not a %s", k, type(cfg[k]), type(v)), 0)
     end
-    if MINIMUM[k] and v < MINIMUM[k] then error("rex-ledger: option " .. k .. " must be 1 or more", 0) end
+    if MINIMUM[k] and v < MINIMUM[k] then error("rex-ledger: option " .. k .. " must be " .. MINIMUM[k] .. " or more", 0) end
+    -- Whole numbers only, like the env vars. This also refuses NaN.
+    if MINIMUM[k] and v ~= math.floor(v) then error("rex-ledger: option " .. k .. " must be a whole number", 0) end
+    -- An empty directory would mean the root of the file system.
+    if (k == "dir" or k == "view_dir") and v == "" then error("rex-ledger: option " .. k .. " must not be empty", 0) end
+    -- rex.bind takes a number as a key name: key = 5 bound the "5" key.
+    if k == "key" and v ~= false and (type(v) ~= "string" or v == "") then
+      error("rex-ledger: option key must be a key name such as \"ctrl+alt+h\"", 0)
+    end
+    -- With no pager the output action would run the snippet file itself.
+    if k == "pager" then
+      if #v == 0 then error("rex-ledger: option pager must name a command", 0) end
+      for _, part in ipairs(v) do
+        if type(part) ~= "string" then error("rex-ledger: option pager must be a list of strings", 0) end
+      end
+    end
     cfg[k] = v
   end
   return cfg
