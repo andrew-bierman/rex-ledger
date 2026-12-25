@@ -352,12 +352,19 @@ local function last_line(data)
 end
 
 function M.poller(cfg)
-  -- os.time has whole seconds; round up so nothing older is ever replayed.
-  local self = setmetatable({ cfg = cfg, seen = {}, newest = (os.time() + 1) * 1000 }, Poller)
+  -- newest starts from the rows already there, not from os.time: its whole
+  -- seconds cannot tell a command just before the start from one just after.
+  local self = setmetatable({ cfg = cfg, seen = {}, newest = 0 }, Poller)
   for _, day in ipairs(day_names(1, os.time())) do
     local path = M.path(cfg, "commands", day)
     local data = read_from(path, 0)
-    if data ~= "" then self.seen[path] = { offset = data:match("^.*()\n") or 0, line = last_line(data) } end
+    if data ~= "" then
+      self.seen[path] = { offset = data:match("^.*()\n") or 0, line = last_line(data) }
+      for line in data:gmatch("[^\n]+") do
+        local rec = decode(line)
+        if rec and rec.kind == "command" then self.newest = math.max(self.newest, end_ms(rec)) end
+      end
+    end
   end
   return self
 end

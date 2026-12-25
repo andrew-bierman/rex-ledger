@@ -44,7 +44,7 @@ local function ids(recs)
   return table.concat(out, ",")
 end
 local today = store.day_of(os.time())
-local later = clock + 60000 -- ends after the poller starts
+local later = clock + 1 -- just after the rows a poller starts with
 
 -- Poller: ledger_forget rewrites the file under a running recorder.
 do
