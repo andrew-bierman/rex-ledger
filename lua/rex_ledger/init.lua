@@ -3,6 +3,8 @@ local config = require("rex_ledger.config")
 
 local M = {}
 
+M.version = "0.2.2"
+
 -- setup merges options over the defaults (see config.lua) and defines the
 -- ledger_* actions. Call it from init.lua, while the config file loads.
 function M.setup(opts, _ctx)
