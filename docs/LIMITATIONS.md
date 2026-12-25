@@ -4,7 +4,7 @@ Tested: `tests/hook.sh` runs the hook in real interactive bash 5.3 processes. It
 
 Run `bash tests/smoke.sh --restart-only` with Rex, Python 3.9+ and Bash 5 on PATH to check recorder process recovery. The test starts its own Rex server with a private Unix socket, disposable config and home, and restore disabled. It verifies existing rows survive intact, commands completed during recorder downtime keep their command row without a backfilled snippet, and a fresh command gets exactly one snippet with the correct pane and output. The Rex server and shell stay up while the recorder process restarts. Verified with Rex preview.25 (API 24) on macOS.
 
-CI runs the standalone Bash hook suite. The restart check runs locally with Rex on PATH.
+CI runs luacheck, the hook suite, `tests/smoke.sh` and `tests/e2e_rex.sh` with Rex 1.0.1. The restart check runs locally with Rex on PATH.
 
 ## Limits you will meet
 
@@ -14,16 +14,21 @@ CI runs the standalone Bash hook suite. The restart check runs locally with Rex 
 - **Exit code and duration come from the shell**, not from Rex events. `exit` is `$?` of the whole command line.
 - Records exist only for shells that sourced the hook. Remote (ssh) shells write to their own disk.
 - Needs bash 5.0 or later (`EPOCHREALTIME`). The isolated restart check also ran on macOS.
-- `ledger_jump` needs the block to still exist. Closed panes give an error.
-- Search reads and sorts every day file in the window. `tests/smoke.sh` prints the time for 40,000 records. Invalid UTF-8 in a command line can make that record unreadable. Such lines are counted in `skipped` and logged.
+- `ledger_jump` needs the pane to still exist. Closed panes give an error. For a pane in another session it sets that session's focus but cannot switch your app to it.
+- **Source the hook last.** In plain Bash, commands added to `PROMPT_COMMAND` after it look like typed ones. The hook then prints one warning and records nothing.
+- Plain Bash (without bash-preexec) does not record a line that starts with a subshell, such as `(cd x; make)`, or a backgrounded loop. For `(a); b` the duration covers only `b`.
+- In plain Bash the hook replaces a `DEBUG` trap set earlier in the rc file, and `PROMPT_COMMAND` code that reads `PIPESTATUS` sees the hook's instead.
+- `HISTCONTROL=erasedups`, like `ignoredups`, keeps repeated commands out of the ledger.
+- `ledger_forget` rewrites day files. A command that finishes in the instant between its last read and the rename loses its record.
+- Search reads and sorts every day file in the window. `tests/smoke.sh` prints the time for 40,000 records. Invalid UTF-8 in a command line or directory name can make that record unreadable. Such lines are counted in `skipped` and logged.
 - One manual run lost a hook record for a command sent right after the recorder started. Two full smoke runs did not reproduce it and it is not explained. If a command is missing from the ledger, this may be why.
 - The recorder pulls the whole scrollback into a blob each time it takes a snippet. The cost with a very large (tens of MiB) scrollback is unmeasured.
 
 ## Untested
 
-- The **zsh** hook. zsh is not installed where this was built, so the zsh branches are written from the zsh manual.
+- The **zsh** hook in CI. `tests/hook.sh` tests it where a zsh is installed (last run with 5.8 on Linux) and skips it otherwise.
 - The real **`rex.ui.pick` prompt** (search, the re-run confirmation and the forget confirmation). It asks every connected app, so these flows are tested with the picker stubbed. A stub proves the logic around the answer, not the UI.
-- `ledger_jump` into a **different session** than the one the action runs in. Rex answered 409 for a script not attached to that session. `session.focus_block` in general is also unverified.
+- `ledger_jump` into a different session **with an app attached**. The server-side focus is tested.
 - Recorder survival across a **server restart**, **client reconnect** or runs longer than a few minutes. The test only restarts the recorder process itself. `rex config reload` with this recorder is also untested.
 - The **Enter/typing shell allow-list** beyond bash, and the redaction shapes marked untested in [REDACTION.md](REDACTION.md).
 - Coverage spans Rex 0.1.0-preview.22 (API 19), the isolated restart check on preview.25 (API 24), and full isolated smoke on 1.0.2-preview.1 (API 37). The isolated smoke launcher requires `--no-fs`, which preview.22 rejects. Bash coverage is limited to 5.3.

@@ -69,6 +69,10 @@ function M.run(cfg)
     rex.log("info", "rex-ledger: snippets are switched off (snippets=false); recorder not started") -- docs: reference/lua rex.log
     return
   end
+  for _, pat in ipairs(cfg.redact_patterns or {}) do
+    local bad = redact.check_pattern(pat)
+    if bad then error("rex-ledger: redact_patterns entry '" .. pat .. "' is not a valid Lua pattern: " .. bad, 0) end
+  end
   -- The recorder never sees setup{}; show what it is actually running with.
   rex.log("info", string.format(
     "rex-ledger recorder: dir=%s redact=%s redact_patterns=%d ignore_cmds=%d ignore_dirs=%d snippet_bytes=%d max_snippets_per_day=%d (setup{} options do not reach this process; use REX_LEDGER_* env vars)",

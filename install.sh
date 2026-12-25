@@ -2,7 +2,7 @@
 # Install or update rex-ledger into Rex's plugin directory.
 # Idempotent: re-running updates the checkout. It never edits init.lua or any
 # shell rc file; it prints the init.lua line and the shell hook line to add.
-#   bash install.sh              # latest release tag (default branch if none)
+#   bash install.sh              # latest release tag, no prereleases (default branch if none)
 #   REF=v0.1.0 bash install.sh   # a specific tag/branch/commit
 # Env: REX_CONFIG_DIR (default ~/.config/rex), REPO_URL (default the GitHub repo).
 set -euo pipefail
@@ -11,7 +11,7 @@ usage() {
   cat <<'USAGE'
 Install or update rex-ledger into Rex's plugin directory.
 Never edits init.lua or shell rc files; prints the lines to add.
-  bash install.sh              # latest release tag (default branch if none)
+  bash install.sh              # latest release tag, no prereleases (default branch if none)
   REF=v0.1.0 bash install.sh   # a specific tag/branch/commit
 Env: REX_CONFIG_DIR (default ~/.config/rex), REPO_URL (default the GitHub repo).
 USAGE
@@ -41,7 +41,7 @@ else
   git clone -q "$REPO_URL" "$PLUGIN_DIR"
 fi
 
-REF="${REF:-$(git -C "$PLUGIN_DIR" -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | head -n1)}"
+REF="${REF:-$(git -C "$PLUGIN_DIR" -c versionsort.suffix=- tag --list 'v*' --sort=-v:refname | sed '/-/d' | head -n1)}"
 [ -n "$REF" ] || REF="$(git -C "$PLUGIN_DIR" symbolic-ref --short -q refs/remotes/origin/HEAD | sed 's#^origin/##' || true)"
 [ -n "$REF" ] || { echo "cannot determine a ref to install; set REF=" >&2; exit 1; }
 # A branch name must track the remote, not a stale local branch.
@@ -54,7 +54,7 @@ git -C "$PLUGIN_DIR" -c advice.detachedHead=false checkout -q --detach "$CHECKOU
 echo "==> installed rex-ledger $REF ($(git -C "$PLUGIN_DIR" rev-parse --short HEAD)) in $PLUGIN_DIR"
 
 echo
-if [ -f "$INIT" ] && grep -q 'plugins.rex-ledger' "$INIT"; then
+if [ -f "$INIT" ] && grep -Eq '^[[:space:]]*([^-[:space:]]|-[^-]).*plugins\.rex-ledger' "$INIT"; then
   echo "==> $INIT already loads rex-ledger; left unchanged"
 else
   echo "==> Add this to $INIT (create the file if needed; this installer never edits it):"
@@ -67,7 +67,7 @@ echo
 echo "    source \"$PLUGIN_DIR/hooks/ledger.sh\""
 echo
 echo "    Open a new pane afterwards. Optional output snippets need the recorder running:"
-echo "    rex do $PLUGIN_DIR/recorder.lua --all"
+echo "    rex do \"$PLUGIN_DIR/recorder.lua\" --all"
 echo
 
 if command -v rex >/dev/null && [ "$CONFIG_DIR" = "$HOME/.config/rex" ]; then

@@ -138,7 +138,7 @@ __rl_str() {
 __rl_actor() {
   __rl_actor_v=human
   __rl_actor_src=default
-  local v val
+  local v val IFS=$' \t\n'
   if [ -n "${REX_LEDGER_ACTOR-}" ]; then
     case $REX_LEDGER_ACTOR in
       human | agent)
@@ -171,17 +171,33 @@ rex_ledger_actor() {
 # Redaction. Best effort, not a guarantee: it catches the common shapes below
 # and anything in REX_LEDGER_REDACT_EXTRA. Each ERE has its first group kept
 # (the "NAME=" or "Bearer " part); everything else it matches is replaced.
+# In the patterns below % stands for a single quote (replaced after the list).
+#
+# A value is one shell word: a quoted string or bare text, then anything glued
+# to it. An unterminated quote runs to the end, because long lines are cut
+# before redaction. Bare text starting with $ is a variable, not a secret. A
+# quoted part glued on may not hold spaces: in "token=x" url "y" the quote
+# after x closes the word. redact.lua (word_end) follows the same rules.
+__rl_quoted='"(\\.|[^"\\])*("|$)|[$]?%[^%]*(%|$)|\\.'
+__rl_more='(\\.|"[^"[:space:]]+"|%[^%[:space:]]+%|[^[:space:]"%\\;|&<>])*'
+__rl_word="($__rl_quoted"'|[^[:space:]"%\\;|&<>$])'"$__rl_more"
 __RL_REDACT_RES=(
-  '(ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|sk-|xox[abprs]-|AKIA|eyJ)[A-Za-z0-9_.-]{12,}'
+  '((^|[^A-Za-z0-9])(ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|sk-|xox[abprs]-|AKIA|eyJ))[A-Za-z0-9_.-]{12,}'
   '(Bearer[[:space:]]+)[A-Za-z0-9._~+/=-]{8,}'
-  '(Authorization:?[[:space:]]*[A-Za-z]+[[:space:]]+)[^[:space:]"'"'"']{8,}'
-  '(://[^/:@[:space:]]+:)[^/@[:space:]]+@'
-  '((^|[[:space:]])(mysql|mysqldump|mysqladmin|mariadb)[^|;&]*[[:space:]]-p)[^[:space:]]+'
-  '(sshpass[[:space:]]+-p[[:space:]]*)[^[:space:]]+'
-  '(curl[^|;&]*[[:space:]]-u[[:space:]]*[^:[:space:]]+:)[^[:space:]]+'
-  '([A-Za-z0-9_.-]*(secret|token|passw(or)?d|api_?key|private_?key|access_?key|credential|_key)[A-Za-z0-9_.-]*[=:][[:space:]]*)("[^"]*"|'"'"'[^'"'"']*'"'"'|[^[:space:]"'"'"';|&<>$][^[:space:]"'"'"';|&]*)'
-  '(--?[A-Za-z-]*(password|passwd|secret|token|api-?key)[A-Za-z-]*[[:space:]]+)("[^"]*"|'"'"'[^'"'"']*'"'"'|[^[:space:]"'"'"';|&<>$-][^[:space:]"'"'"';|&]*)'
+  '(Authorization:?[[:space:]]*[A-Za-z]+[[:space:]]+)[^[:space:]"%]{8,}'
+  '(://[^/:@[:space:]]*:)[^/[:space:]]+@'
+  '(sshpass[[:space:]]+-p[[:space:]]*)'"$__rl_word"
+  '(curl[^|;&]*[[:space:]](-u|--user)[[:space:]=]*"[^:"]*:)[^"]+'
+  '(curl[^|;&]*[[:space:]](-u|--user)[[:space:]=]*%[^:%]*:)[^%]+'
+  '(curl[^|;&]*[[:space:]](-u|--user)[[:space:]=]*[^:[:space:]"%]+:)'"$__rl_word"
+  '((secret|token|passw(or)?d|api[-_]?key|private[-_]?key|access[-_]?key|credential|_key)[A-Za-z0-9_.-]*[=:][[:space:]]*)'"$__rl_word"
+  '(--?[A-Za-z-]*(password|passwd|secret|token|api-?key)[A-Za-z-]*[[:space:]]+)('"$__rl_quoted"'|[^[:space:]"%\\;|&<>$-])'"$__rl_more"
 )
+__RL_REDACT_RES=("${__RL_REDACT_RES[@]//\%/\'}")
+# Matched with case: in any case, the port in "mysql -pPASS -P3306" would be
+# taken for the password.
+__RL_REDACT_MYSQL='((^|[[:space:]])(mysql|mysqldump|mysqladmin|mariadb)[^|;&]*[[:space:]]-p)'${__rl_word//\%/\'}
+unset __rl_quoted __rl_more __rl_word
 
 # __rl_redact STRING -> REPLY with secrets replaced by [REDACTED].
 __rl_redact() {
@@ -198,8 +214,12 @@ __rl_redact() {
     local line
     while IFS= read -r line; do [ -n "$line" ] && res+=("$line"); done <<<"$REX_LEDGER_REDACT_EXTRA"
   fi
+  res+=("$__RL_REDACT_MYSQL")
   for re in "${res[@]}"; do
     out=
+    if [ "$re" = "$__RL_REDACT_MYSQL" ]; then
+      if [ "$__RL_SHELL" = zsh ]; then unsetopt nocasematch; else shopt -u nocasematch; fi
+    fi
     while [[ $s =~ $re ]]; do
       if [ "$__RL_SHELL" = zsh ]; then
         m=$MATCH
@@ -215,7 +235,7 @@ __rl_redact() {
     s=$out$s
   done
   if [ "$__RL_SHELL" != zsh ]; then
-    [ -n "$nc" ] || shopt -u nocasematch
+    if [ -n "$nc" ]; then shopt -s nocasematch; fi
   fi
   REPLY=$s
 }
@@ -223,7 +243,7 @@ __rl_redact() {
 # __rl_ignored CMD: succeeds when this command or the current directory is on
 # an opt-out list (REX_LEDGER_IGNORE_CMDS / REX_LEDGER_IGNORE_DIRS).
 __rl_ignored() {
-  local w d
+  local w d IFS=$' \t\n'
   [ "$__RL_SHELL" = zsh ] && setopt localoptions shwordsplit 2>/dev/null
   if [ -n "${REX_LEDGER_IGNORE_CMDS-}" ]; then
     w=${1#"${1%%[![:space:]]*}"}
@@ -232,7 +252,7 @@ __rl_ignored() {
     for d in $REX_LEDGER_IGNORE_CMDS; do [ "$w" = "$d" ] && return 0; done
   fi
   if [ -n "${REX_LEDGER_IGNORE_DIRS-}" ]; then
-    local IFS=:
+    IFS=:
     for d in $REX_LEDGER_IGNORE_DIRS; do
       d=${d/#\~/$HOME}
       d=${d%/}
@@ -296,12 +316,18 @@ __rl_record() {
     [ "$cap" -gt 0 ] || return 0
   done
   file=$__RL_DIR/commands/$day.jsonl
-  [ -e "$file" ] || (umask 077; : >>"$file") 2>/dev/null
+  # Recreate a directory deleted under a running shell. In zsh, noclobber also
+  # refuses >> to a missing file.
+  [ -d "$__RL_DIR/commands" ] || (umask 077; mkdir -p "$__RL_DIR/commands") 2>/dev/null
+  [ "$__RL_SHELL" = zsh ] && setopt localoptions clobber 2>/dev/null
+  # Each redirection sits in a group: a failure to open the file is reported
+  # before a 2>/dev/null on the same command would apply.
+  [ -e "$file" ] || (umask 077; { : >>"$file"; } 2>/dev/null)
   if [[ ${OSTYPE-} = darwin* ]]; then
     # Bash on macOS can split a 4 KB printf into multiple writes.
-    printf '%s\n' "$line" | /usr/bin/perl -e 'local $/; my $line = <STDIN>; my $n = syswrite(STDOUT, $line); exit(!defined($n) || $n != length($line));' >>"$file" 2>/dev/null
+    { printf '%s\n' "$line" | /usr/bin/perl -e 'local $/; my $line = <STDIN>; my $n = syswrite(STDOUT, $line); exit(!defined($n) || $n != length($line));' >>"$file"; } 2>/dev/null
   else
-    printf '%s\n' "$line" >>"$file" 2>/dev/null
+    { printf '%s\n' "$line" >>"$file"; } 2>/dev/null
   fi
 }
 
@@ -310,11 +336,23 @@ __rl_record() {
 __rl_osc7() {
   [ "${REX_LEDGER_OSC7-1}" = 0 ] && return 0
   [ -n "${REX_BLOCK-}" ] || return 0
-  local p=$PWD
-  p=${p//\%/%25}
-  p=${p// /%20}
-  p=${p//\#/%23}
-  p=${p//\?/%3F}
+  local LC_ALL=C p=$PWD out= c hex
+  [ "$__RL_SHELL" = zsh ] && setopt localoptions nomultibyte 2>/dev/null
+  # Percent-encode every other byte: a directory name can hold escape
+  # sequences, which must not reach the terminal.
+  case $p in
+    *[!A-Za-z0-9/._~-]*)
+      while [ -n "$p" ]; do
+        c=${p%"${p#?}"}
+        p=${p#?}
+        case $c in
+          [A-Za-z0-9/._~-]) out+=$c ;;
+          *) printf -v hex '%d' "'$c"; printf -v hex '%%%02X' $((hex & 255)); out+=$hex ;;
+        esac
+      done
+      p=$out
+      ;;
+  esac
   printf '\033]7;file://%s%s\033\\' "$__RL_HOST" "$p"
 }
 
@@ -329,7 +367,7 @@ __rl_use_bash_preexec=
 __rl_in_prompt=1
 
 __rl_precmd() {
-  local rc=$?
+  local rc=$? REPLY BASH_REMATCH # the user's own values must survive
   __rl_in_prompt=1
   if [ -n "$__rl_have" ]; then
     __rl_have=
@@ -350,7 +388,9 @@ __rl_precmd() {
 
 if [ "$__RL_SHELL" = zsh ]; then
   # zsh hands the command line to preexec as $1.
+  typeset -ga preexec_functions precmd_functions # unset ones break nounset
   __rl_preexec_zsh() {
+    local REPLY
     __rl_have=1
     __rl_now
     __rl_start=$REPLY
@@ -367,6 +407,7 @@ elif [ -n "${bash_preexec_imported-}${__bp_imported-}" ]; then
   # bash-preexec (also used by Atuin and ble.sh) is already loaded: use its
   # arrays and let it deal with traps. It passes the command line as $1.
   __rl_preexec_bp() {
+    local REPLY
     __rl_have=1
     __rl_now
     __rl_start=$REPLY
@@ -385,11 +426,22 @@ else
   # Plain bash: DEBUG trap = preexec, PROMPT_COMMAND = precmd.
   __rl_last_histcmd=
   __rl_preexec_bash() {
+    local REPLY
+    # A bind -x widget (fzf's Ctrl-R) is running, not a command line.
+    [ -n "${READLINE_LINE+x}${READLINE_POINT+x}" ] && return 0
     # Skip our own prompt functions and anything else PROMPT_COMMAND runs.
     [ -n "$__rl_in_prompt" ] && return 0
     # Only the first simple command of a line.
     [ -n "$__rl_have" ] && return 0
     case $BASH_COMMAND in __rl_precmd) return 0 ;; esac
+    # Something was added to PROMPT_COMMAND after this hook, so its commands
+    # look like typed ones. Record nothing rather than the wrong line.
+    if [[ ${PROMPT_COMMAND[*]} != *__rl_prompt_end ]]; then
+      [ -n "${__rl_warned-}" ] ||
+        echo "rex-ledger: PROMPT_COMMAND changed after hooks/ledger.sh was sourced; not recording. Source it last." >&2
+      __rl_warned=1
+      return 0
+    fi
     __rl_have=1
     __rl_now
     __rl_start=$REPLY
@@ -420,10 +472,16 @@ else
     __rl_last_histcmd=$HISTCMD
     return "$rc"
   }
-  trap '__rl_preexec_bash' DEBUG
+  # The last line puts back $_, which the user's command may read.
+  __rl_debug() {
+    __rl_preexec_bash
+    : "$1"
+  }
+  trap '__rl_debug "$_"' DEBUG
   if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then
     PROMPT_COMMAND=(__rl_precmd "${PROMPT_COMMAND[@]}" __rl_prompt_end)
   else
-    PROMPT_COMMAND="__rl_precmd;${PROMPT_COMMAND:+$PROMPT_COMMAND;}__rl_prompt_end"
+    # Newlines, not ";": the user's value may already end in one.
+    PROMPT_COMMAND=$'__rl_precmd\n'${PROMPT_COMMAND-}$'\n__rl_prompt_end'
   fi
 fi

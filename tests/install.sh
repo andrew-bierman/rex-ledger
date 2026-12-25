@@ -55,6 +55,10 @@ gu commit -q --allow-empty -m "newer"
 gu tag v0.2.0
 run "$UP" "" >/dev/null
 [ "$(git -C "$P" rev-parse HEAD)" = "$(git -C "$UP" rev-parse v0.2.0)" ] || fail "did not move to newest tag"
+gu commit -q --allow-empty -m "candidate"
+gu tag v0.3.0-rc1
+run "$UP" "" >/dev/null
+[ "$(git -C "$P" rev-parse HEAD)" = "$(git -C "$UP" rev-parse v0.2.0)" ] || fail "installed a prerelease by default"
 BR=$(git -C "$UP" symbolic-ref --short HEAD)
 gu commit -q --allow-empty -m "newer still"
 run "$UP" "$BR" >/dev/null
@@ -76,6 +80,11 @@ grep -q 'REX_CONFIG_DIR' "$W/help" || fail "piped --help output"
 grep -qF 'require("plugins.rex-ledger").setup(' "$W/out1" || fail "snippet not printed"
 grep -qF "source \"$P/hooks/ledger.sh\"" "$W/out1" || fail "hook line not printed"
 grep -q '^Next: rex config reload$' "$W/out2" || fail "missing Next line"
+
+# A commented-out line does not count as wired.
+echo '-- require("plugins.rex-ledger").setup({})' >>"$CFG/init.lua"
+run "$SRC" "" >"$W/out-commented"
+grep -q 'already loads rex-ledger' "$W/out-commented" && fail "a comment counted as wired"
 
 # Already-wired init.lua is reported, still unchanged.
 echo 'require("plugins.rex-ledger").setup({})' >>"$CFG/init.lua"

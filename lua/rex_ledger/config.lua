@@ -19,6 +19,25 @@ local function split(v, sep)
   return out
 end
 
+local warned = {}
+
+-- env_number returns an integer env var, or default. A value that is not one
+-- is reported, because "never" for a retention would otherwise mean 365.
+local function env_number(name, default, min)
+  local v = env(name)
+  if v == nil then return default end
+  local n = tonumber(v)
+  if n and n == math.floor(n) and n >= min and n < 1e9 then return n end
+  if not warned[name] then
+    warned[name] = true
+    -- docs: reference/lua rex.log (guarded: absent when run outside Rex)
+    pcall(function()
+      rex.log("warn", string.format("rex-ledger: %s=%s is not a whole number of %d or more; using %d", name, v, min, default))
+    end)
+  end
+  return default
+end
+
 -- Options the recorder (a separate process) needs. setup{} cannot reach it, so
 -- these are only honoured there through the env vars named above.
 M.RECORDER_OPTIONS = { "redact", "redact_patterns", "snippets", "ignore_cmds", "ignore_dirs",
@@ -40,7 +59,7 @@ function M.defaults()
     limit = 500,
     -- Largest output snippet the recorder stores, in bytes.
     -- Env: REX_LEDGER_SNIPPET_BYTES.
-    snippet_bytes = tonumber(env("REX_LEDGER_SNIPPET_BYTES")) or 4000,
+    snippet_bytes = env_number("REX_LEDGER_SNIPPET_BYTES", 4000, 1),
     -- Pager used by the "output" action to show a snippet in a new window.
     pager = { "less", "-R" },
     -- Where the output action writes the file the pager shows.
@@ -63,21 +82,32 @@ function M.defaults()
     -- Retention, applied by the ledger_prune action and when the recorder
     -- starts. Day files older than this are deleted. 0 keeps everything.
     -- Env: REX_LEDGER_RETENTION_DAYS, REX_LEDGER_SNIPPET_RETENTION_DAYS.
-    retention_days = tonumber(env("REX_LEDGER_RETENTION_DAYS")) or 365,
-    snippet_retention_days = tonumber(env("REX_LEDGER_SNIPPET_RETENTION_DAYS")) or 30,
+    retention_days = env_number("REX_LEDGER_RETENTION_DAYS", 365, 0),
+    snippet_retention_days = env_number("REX_LEDGER_SNIPPET_RETENTION_DAYS", 30, 0),
     -- Most snippets the recorder writes per day.
     -- Env: REX_LEDGER_MAX_SNIPPETS_PER_DAY.
-    max_snippets_per_day = tonumber(env("REX_LEDGER_MAX_SNIPPETS_PER_DAY")) or 5000,
+    max_snippets_per_day = env_number("REX_LEDGER_MAX_SNIPPETS_PER_DAY", 5000, 0),
     -- Optional key for the search action (same option name as rex-fzf-url), e.g. "ctrl+alt+h". nil binds nothing.
     key = nil,
   }
 end
 
--- merge returns defaults() with the keys of `opts` laid over them.
+-- Separators for list options given as one string (`rex do recorder.lua
+-- ignore_dirs=/a:/b`), the same as in their env vars.
+local LISTS = { redact_patterns = "\n", ignore_cmds = "%s", ignore_dirs = ":", pager = "%s" }
+local MINIMUM = { days = 1, limit = 1, snippet_bytes = 1 }
+
+-- merge returns defaults() with the keys of `opts` laid over them. Raises on
+-- unknown options and on values of the wrong type.
 function M.merge(opts)
   local cfg = M.defaults()
   for k, v in pairs(opts or {}) do
     if cfg[k] == nil and not OPTIONAL[k] then error("rex-ledger: unknown option " .. tostring(k), 0) end
+    if LISTS[k] and type(v) == "string" then v = split(v, LISTS[k]) end
+    if cfg[k] ~= nil and type(v) ~= type(cfg[k]) then
+      error(string.format("rex-ledger: option %s must be a %s, not a %s", k, type(cfg[k]), type(v)), 0)
+    end
+    if MINIMUM[k] and v < MINIMUM[k] then error("rex-ledger: option " .. k .. " must be 1 or more", 0) end
     cfg[k] = v
   end
   return cfg

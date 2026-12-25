@@ -74,7 +74,7 @@ Snippets live in their own file because they are large: search reads every
 | `cmd` | The command line as typed, **after redaction** (whole line, may hold `;` and newlines). Cut at `REX_LEDGER_MAX_CMD` bytes (default 2000, never inside a UTF-8 character) and further until the whole record is at most 4000 bytes; then `trunc` is true. |
 | `cwd` | Directory **after** the command ran (`cd` shows the new one). |
 | `host`, `user`, `shell`, `pid`, `tty` | Where it ran. `pid` is the shell's. |
-| `session`, `block` | `REX_SESSION` / `REX_BLOCK` from Rex's pane environment, or `null` outside Rex. |
+| `session`, `block` | `REX_SESSION` / `REX_BLOCK` from Rex's pane environment, or `null` when unset. Rex 1.0.1 sets only `REX_BLOCK`, so `session` is normally `null` and readers go by `block`. |
 | `actor` | `human` or `agent`. |
 | `actor_src` | `default` (assumed human), `env:NAME` (from an env var), `env:REX_LEDGER_ACTOR` (explicit). |
 

@@ -39,7 +39,7 @@ amber install andrew-bierman/rex-ledger
 rex config check
 ```
 
-Add the shell hook to `~/.bashrc` and open a new pane:
+Add the shell hook as the last line of `~/.bashrc` and open a new pane:
 
 ```sh
 source "${XDG_DATA_HOME:-$HOME/.local/share}/rex/plugins/andrew-bierman/rex-ledger/hooks/ledger.sh"
@@ -58,7 +58,7 @@ rex do "${XDG_DATA_HOME:-$HOME/.local/share}/rex/plugins/andrew-bierman/rex-ledg
 curl -fsSL https://raw.githubusercontent.com/andrew-bierman/rex-ledger/main/install.sh | bash
 ```
 
-Or clone to `~/.config/rex/plugins/rex-ledger`, add `require("plugins.rex-ledger").setup({ key = "ctrl+alt+h" })` to `~/.config/rex/init.lua`, run `rex config check && rex config reload`, and source `~/.config/rex/plugins/rex-ledger/hooks/ledger.sh` in `~/.bashrc`.
+Or clone to `~/.config/rex/plugins/rex-ledger`, add `require("plugins.rex-ledger").setup({ key = "ctrl+alt+h" })` to `~/.config/rex/init.lua`, run `rex config check && rex config reload`, and source `~/.config/rex/plugins/rex-ledger/hooks/ledger.sh` on the last line of `~/.bashrc`.
 
 </details>
 

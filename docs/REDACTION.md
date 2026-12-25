@@ -9,23 +9,23 @@ Treat the data directory like your shell history.
 | Shape | Command lines | Snippets | Exercised by a test |
 | --- | --- | --- | --- |
 | `NAME=value` where the name mentions secret, token, password, passwd, api key, private key, access key, credential or `_key` | yes | yes | `SECRET_TOKEN=` in `tests/hook.sh` |
-| `NAME: value` with the same names | yes | yes | no |
-| `--password x`, `--token x` style flags | yes | yes | `--password`, `--api-key` |
-| `Authorization:` headers and `Bearer` tokens | yes | yes | `Bearer ghp_...` only |
+| `NAME: value` with the same names | yes | yes | yes |
+| `--password x`, `--token x`, `--api-key=x` style flags | yes | yes | `--password`, `--api-key` |
+| `Authorization:` headers and `Bearer` tokens | yes | yes | yes |
 | Prefixes `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `sk-`, `AKIA` | yes | yes | `ghp_`, `sk-`, `AKIA` |
-| Prefixes `github_pat_`, `glpat-`, `xox[abprs]-`, JWT `eyJ` | yes | yes | **no** |
+| Prefixes `github_pat_`, `glpat-`, `xox[abprs]-`, JWT `eyJ` | yes | yes | `xoxb-` |
 | `user:password@` in URLs | yes | yes | yes |
 | `mysql -pPASSWORD` (also mysqldump, mysqladmin, mariadb) | yes | yes | yes |
 | `sshpass -p PASSWORD` | yes | yes | snippets only |
-| `curl -u user:pass` | yes | yes | snippets only |
-| Private key blocks | no | yes | **no** |
-| JSON `"password": "..."` | no | yes | **no** |
+| `curl -u user:pass`, `--user` | yes | yes | yes |
+| Private key blocks, also with one end cut off | no | yes | yes |
+| JSON `"password": "..."` | no | yes | yes |
 
-"Exercised by a test" means `tests/hook.sh` or `tests/verify.lua` feeds that shape in and checks it is gone. Rows marked **no** are written from the code, not verified.
+"Exercised by a test" means `tests/hook.sh`, `tests/unit.lua` or `tests/verify.lua` feeds that shape in and checks it is gone. Rows marked **no** are written from the code, not verified.
 
 ## Not covered
 
-A secret in any other shape is stored as typed: a bare password argument, a value printed by `cat`, a secret split across lines.
+A secret in any other shape is stored as typed: a bare password argument, a value starting with a dash (`--password -x`), a value printed by `cat`, a secret split across lines.
 
 ## Adding patterns
 
