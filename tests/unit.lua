@@ -363,6 +363,8 @@ do
     "curl -u :LEAK h", "curl -sSu user:LEAK h", "curl -uubuntu:LEAK h", "curl --proxy-user u:LEAK h",
     "[default]\naws_secret_access_key = LEAK/abc", 'password = "one LEAK"', "api_token\t=\tLEAK",
     "mysql -p'a;LEAK' db", "echo a; curl h -u u:LEAK | cat; curl --user v:LEAK h",
+    "gpg --batch --passphrase LEAK -c f", "gpg --passphrase=LEAK -c f", "export GPG_PASSPHRASE=LEAK",
+    "ssh_passphrase: LEAK", "tool --key-passphrase 'one LEAK' x",
   }) do
     local out = redact.redact(t)
     check("redact: " .. t, not out:find("LEAK", 1, true), out)

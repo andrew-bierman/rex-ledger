@@ -8,7 +8,7 @@ Treat the data directory like your shell history.
 
 | Shape | Command lines | Snippets | Exercised by a test |
 | --- | --- | --- | --- |
-| `NAME=value` where the name mentions secret, token, password, passwd, api key, private key, access key, credential or `_key` | yes | yes | `SECRET_TOKEN=` in `tests/hook.sh` |
+| `NAME=value` where the name mentions secret, token, password, passwd, passphrase, api key, private key, access key, credential or `_key` | yes | yes | `SECRET_TOKEN=` in `tests/hook.sh` |
 | `NAME: value` and `NAME = value` with the same names | yes | yes | yes |
 | `--password x`, `--token x`, `--api-key=x` style flags | yes | yes | `--password`, `--api-key` |
 | `Authorization:` headers and `Bearer` tokens | yes | yes | yes |

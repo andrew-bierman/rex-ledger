@@ -197,6 +197,10 @@ password = "one LEAK"
 /usr/bin/mysql -pLEAK db
 ./mysql -pLEAK db
 sudo /usr/bin/mysqldump -pLEAK db
+gpg --batch --passphrase LEAK -c f
+gpg --passphrase=LEAK -c f
+export GPG_PASSPHRASE=LEAK
+tool --key-passphrase 'one LEAK' x
 SHAPES
 redact_lines() { # redact_lines FILE: the hook's redactor over each line
   REX_LEDGER_DIR=$BASE/shapes-data HISTFILE=/dev/null bash --rcfile <(printf 'source %q\n' "$ROOT/hooks/ledger.sh") -ic \

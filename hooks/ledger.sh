@@ -227,7 +227,7 @@ __rl_quoted='"(\\.|[^"\\])*("|$)|[$]?%[^%]*(%|$)|\\.'
 __rl_more='(\\.|"[^"[:space:]]+"|%[^%[:space:]]+%|[^[:space:]"%\\;|&<>])*'
 __rl_word="($__rl_quoted"'|[^[:space:]"%\\;|&<>$])'"$__rl_more"
 __rl_word1="($__rl_quoted"'|[^[:space:]"%\\;|&<>$'$'\001''])'"$__rl_more"
-__rl_name='(secret|token|passw(or)?d|api[-_]?key|private[-_]?key|access[-_]?key|credential|_key)[A-Za-z0-9_.-]*'
+__rl_name='(secret|token|passw(or)?d|passphrase|api[-_]?key|private[-_]?key|access[-_]?key|credential|_key)[A-Za-z0-9_.-]*'
 # "Authorization: VALUE" without a scheme word. Not a value starting with $,
 # and not letters with only punctuation after them: that is a scheme whose
 # value is already gone ("Bearer"), or prose. __rl_redact also wants 8 bytes,
@@ -252,7 +252,7 @@ __RL_REDACT_RES=(
   '('"$__rl_name"'\\?["%][[:space:]]*[=:][[:space:]]*\\["%])([^\\]|\\[^"%])+'
   '('"$__rl_name"'\\?["%][[:space:]]*[=:][[:space:]]*")(\\.|[^"\\])+'
   '('"$__rl_name"'\\?["%][[:space:]]*[=:][[:space:]]*%)[^%]+'
-  '(--?[A-Za-z0-9_-]*(password|passwd|secret|token|api[-_]?key)[A-Za-z0-9_-]*[[:space:]]+)('"$__rl_quoted"'|[^[:space:]"%\\;|&<>$-])'"$__rl_more"
+  '(--?[A-Za-z0-9_-]*(password|passwd|passphrase|secret|token|api[-_]?key)[A-Za-z0-9_-]*[[:space:]]+)('"$__rl_quoted"'|[^[:space:]"%\\;|&<>$-])'"$__rl_more"
 )
 __RL_REDACT_RES=("${__RL_REDACT_RES[@]//\%/\'}")
 __RL_REDACT_AUTH=$__rl_auth
