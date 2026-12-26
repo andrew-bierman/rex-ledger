@@ -163,7 +163,7 @@ function M.find(cfg, id)
   table.sort(days, function(a, b) return a > b end)
   for _, day in ipairs(days) do
     for _, r in ipairs(read_file(M.path(cfg, "commands", day), day)) do
-      if r.kind == "command" and r.id == id then return r end
+      if r.kind == "command" and r.id == id and type(r.cmd) == "string" then return r end
     end
   end
   return nil
@@ -223,7 +223,8 @@ function M.list_days(cfg, kind, suffix)
   return days
 end
 
--- count_lines returns how many lines a file has (0 when it does not exist).
+-- count_lines returns how many lines a file has (0 when it does not exist). A
+-- last line without its newline counts: it holds data too.
 function M.count_lines(path)
   local f = io.open(path, "r")
   if not f then return 0 end
@@ -231,16 +232,22 @@ function M.count_lines(path)
   f:close()
   local n = 0
   for _ in data:gmatch("\n") do n = n + 1 end
+  if data ~= "" and data:sub(-1) ~= "\n" then n = n + 1 end
   return n
 end
 
 -- prune deletes day files older than the retention settings and old files in
--- the view directory. Returns a table of counts.
+-- the view directory. Returns a table of counts. A snippet cannot be found,
+-- shown or forgotten by id once its command is gone, and it holds the command
+-- line, so snippets are never kept longer than commands.
 function M.prune(cfg)
   local now = os.time()
   local res = { commands = 0, snippets = 0, view = 0 }
-  for kind, days in pairs({ commands = cfg.retention_days, snippets = cfg.snippet_retention_days }) do
-    days = math.min(tonumber(days) or 0, MAX_DAYS)
+  local keep_commands = tonumber(cfg.retention_days) or 0
+  local keep_snippets = tonumber(cfg.snippet_retention_days) or 0
+  if keep_commands > 0 and (keep_snippets <= 0 or keep_snippets > keep_commands) then keep_snippets = keep_commands end
+  for kind, days in pairs({ commands = keep_commands, snippets = keep_snippets }) do
+    days = math.min(days, MAX_DAYS)
     if days > 0 then
       local cutoff = day_of(now - days * DAY)
       for _, day in ipairs(M.list_days(cfg, kind)) do
@@ -352,7 +359,9 @@ end
 -- forget removes ledger entries, their snippets and any file the output action
 -- wrote for them. `match(rec)` picks command records; opts.all removes every
 -- day file. With opts.dry only counts. Returns the counts and the set of
--- command ids matched (empty with opts.all).
+-- command ids matched (empty with opts.all). Every real run also removes what
+-- killed rewrites left behind (DAY.jsonl.tmp): it holds copies of rows. With
+-- opts.all, res.leftovers is how many such files there are.
 function M.forget(cfg, match, opts)
   opts = opts or {}
   local res = { commands = 0, snippets = 0, files = 0 }
@@ -386,9 +395,10 @@ function M.forget(cfg, match, opts)
         res.files = res.files + 1
       end
     end
-    if opts.all and not opts.dry then
-      -- "All" includes the rows in what a killed rewrite left behind.
-      for _, day in ipairs(M.list_days(cfg, kind, ".tmp")) do os.remove(M.path(cfg, kind, day) .. ".tmp") end
+    local stale = M.list_days(cfg, kind, ".tmp")
+    if opts.all then res.leftovers = (res.leftovers or 0) + #stale end
+    if not opts.dry then
+      for _, day in ipairs(stale) do os.remove(M.path(cfg, kind, day) .. ".tmp") end
     end
   end
   if not opts.dry then
@@ -474,7 +484,9 @@ end
 function Poller:poll()
   local out = {}
   local newest = self.newest
-  for _, day in ipairs(day_names(1, os.time())) do
+  local days = day_names(1, os.time())
+  for i = #days, 1, -1 do -- oldest first: the recorder takes the last as newest
+    local day = days[i]
     local path = M.path(self.cfg, "commands", day)
     local seen = self.seen[path] or { offset = 0, line = "" }
     local data = read_from(path, seen.offset - #seen.line)

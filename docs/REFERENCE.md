@@ -63,10 +63,10 @@ All options are optional. Each is set in `setup{}` in `init.lua`, in an environm
 | `redact` | both | `REX_LEDGER_REDACT=0` | `true` | Redact secrets. The hook and recorder read the variable. |
 | `redact_patterns` | both | `REX_LEDGER_REDACT_PATTERNS` | none | Extra Lua patterns for snippets (one per line in the variable). A first capture is kept. |
 | | env | `REX_LEDGER_REDACT_EXTRA` | none | Extra ERE patterns for command lines in the hook, one per line. An optional first group is kept. |
-| `ignore_cmds` | both | `REX_LEDGER_IGNORE_CMDS` | none | Command names never recorded (space-separated). |
+| `ignore_cmds` | both | `REX_LEDGER_IGNORE_CMDS` | none | Command names never recorded (space-separated). Leading `NAME=value` assignments are skipped; `sudo`, `env` and the like are not. |
 | `ignore_dirs` | both | `REX_LEDGER_IGNORE_DIRS` | none | Directories never recorded (colon-separated). The hook skips a command that starts or ends in one; the recorder only sees where it ended. |
 | `retention_days` | both | `REX_LEDGER_RETENTION_DAYS` | `365` | `ledger_prune` and recorder start delete command day files older than this. 0 keeps all. |
-| `snippet_retention_days` | both | `REX_LEDGER_SNIPPET_RETENTION_DAYS` | `30` | Same, for snippet files. |
+| `snippet_retention_days` | both | `REX_LEDGER_SNIPPET_RETENTION_DAYS` | `30` | Same, for snippet files. Snippets are never kept longer than commands. |
 | `max_snippets_per_day` | both | `REX_LEDGER_MAX_SNIPPETS_PER_DAY` | `5000` | Most snippets the recorder writes per day. |
 | | env | `REX_LEDGER_ACTOR` | none | `human` or `agent`. In a shell, `rex_ledger_actor agent` marks the following commands as agent commands. |
 | | env | `REX_LEDGER_AGENT_VARS` | `AI_AGENT CLAUDECODE` | Env var names that mark an agent shell. |

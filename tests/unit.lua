@@ -232,7 +232,13 @@ do
   local pruned = store.prune(cfg)
   check("prune: deletes only day files older than the retention",
     pruned.commands == 1 and read(store.path(cfg, "commands", gone)) == nil and read(store.path(cfg, "commands", kept)) ~= nil, pruned.commands)
-  check("prune: retention 0 keeps everything", pruned.snippets == 0 and read(store.path(cfg, "snippets", gone)) ~= nil)
+  check("prune: snippet retention 0 keeps them as long as their commands",
+    pruned.snippets == 1 and read(store.path(cfg, "snippets", gone)) == nil and read(store.path(cfg, "snippets", kept)) ~= nil, pruned.snippets)
+  write(store.path(cfg, "commands", gone), row("g", "echo g"))
+  write(store.path(cfg, "snippets", gone), "{}\n")
+  cfg.retention_days = 0
+  pruned = store.prune(cfg)
+  check("prune: retention 0 keeps everything", pruned.commands == 0 and pruned.snippets == 0 and read(store.path(cfg, "snippets", gone)) ~= nil)
 
   cfg = fresh("store-bytes")
   local path = store.path(cfg, "commands", today)
@@ -506,6 +512,81 @@ do
   check("actions: a later setup{} replaces the options", list({}) == "dash,br", list({}))
 end
 -- END actions and config subsystem.
+
+-- BEGIN second audit: regression checks.
+do
+  -- A user name with an @ in a URL (user@server, as some databases want it).
+  local url = "postgres://user@srv:LEAK@srv.example.com/db"
+  check("redact: a URL user name with an @", redact.redact(url) == "postgres://user@srv:[REDACTED]@srv.example.com/db", redact.redact(url))
+  local plain = "git+ssh://git@github.com:org/repo.git https://h:8080/@scope/pkg"
+  check("redact keeps the rest: URLs without a password", redact.redact(plain) == plain, redact.redact(plain))
+
+  local recorder = require("rex_ledger.recorder")
+  local icfg = { ignore_cmds = { "pass" } }
+  for _, cmd in ipairs({ "FOO=1 pass show x", "A='x y' B=\"p q\" pass show x", "X=$(date +%s) Y+=a\\ b /usr/bin/pass x" }) do
+    check("recorder: ignored behind assignments: " .. cmd, recorder.ignored(icfg, { cmd = cmd }))
+  end
+  for _, cmd in ipairs({ "FOO=pass ls", "FOO='pass x' ls", "pass=1", "echo A=1 pass" }) do
+    check("recorder: not ignored: " .. cmd, not recorder.ignored(icfg, { cmd = cmd }))
+  end
+
+  -- Snippets of pruned commands can no longer be found, shown or forgotten by id.
+  local cfg = fresh("audit-prune")
+  local old = store.day_of(os.time() - 40 * 86400)
+  write(store.path(cfg, "commands", old), row("o", "echo old"))
+  write(store.path(cfg, "snippets", old), '{"v":1,"kind":"snippet","cmd_id":"o"}\n')
+  write(store.path(cfg, "snippets", today), '{"v":1,"kind":"snippet","cmd_id":"n"}\n')
+  cfg.retention_days, cfg.snippet_retention_days = 30, 0
+  local pruned = store.prune(cfg)
+  check("prune: snippets do not outlive their commands",
+    pruned.snippets == 1 and read(store.path(cfg, "snippets", old)) == nil and read(store.path(cfg, "snippets", today)) ~= nil, pruned.snippets)
+
+  -- A killed rewrite leaves a copy of the rows; forgetting them must remove it.
+  cfg = fresh("audit-tmp")
+  local path = store.path(cfg, "commands", today)
+  write(path, row("a", "echo a") .. row("b", "echo b"))
+  write(path .. ".tmp", row("a", "echo a"))
+  write(store.path(cfg, "snippets", today) .. ".tmp", "stale\n")
+  local match = function(r) return r.id == "a" end
+  store.forget(cfg, match, { dry = true })
+  check("forget: a dry run leaves a leftover alone", read(path .. ".tmp") ~= nil)
+  store.forget(cfg, match)
+  check("forget: by id removes the leftovers of killed rewrites",
+    read(path .. ".tmp") == nil and read(store.path(cfg, "snippets", today) .. ".tmp") == nil and read(path) == row("b", "echo b"))
+
+  -- all=true must not answer "nothing matches" while something is still stored.
+  local actions = require("rex_ledger.actions")
+  cfg = fresh("audit-all")
+  actions.define(cfg)
+  path = store.path(cfg, "commands", today)
+  write(path, row("t", "echo torn"):sub(1, -5))
+  local res, err = rex.invoke("ledger_forget", { all = true, confirm = true })
+  check("forget all: removes a file that holds only a cut-short record", res and res.forgotten and read(path) == nil, err or (res and res.message))
+  write(path .. ".tmp", row("s", "echo stale"))
+  res, err = rex.invoke("ledger_forget", { all = true, confirm = true })
+  check("forget all: removes a leftover when no day file is left", res and res.forgotten and read(path .. ".tmp") == nil, err or (res and res.message))
+
+  -- A hand-edited row with an id and no command text.
+  write(path, rex.json.encode({ v = 1, kind = "command", id = "nocmd", ts = clock }) .. "\n")
+  local real_call = rex.call
+  rex.call = function(method)
+    if method:find("process$") then return { foreground = { name = "bash", cwd = "/" } } end
+    return { modes = {} }
+  end
+  res, err = rex.invoke("ledger_rerun", { id = "nocmd", block = "b" })
+  rex.call = real_call
+  check("actions: rerun of a row without a command says so", res == nil and tostring(err):find("no ledger entry", 1, true) ~= nil, err)
+
+  -- Across midnight two day files hold new rows; the older day comes first, or
+  -- the recorder marks the newest command as the late one.
+  cfg = fresh("audit-order")
+  local p = store.poller(cfg)
+  write(store.path(cfg, "commands", store.day_of(os.time() - 86400)), row("yesterday", "echo 1", later))
+  write(store.path(cfg, "commands", today), row("today", "echo 2", later + 1))
+  local got = ids(p:poll())
+  check("poller: rows of two days come oldest first", got == "yesterday,today", got)
+end
+-- END second audit.
 
 print(state.failures == 0 and "ALL PASSED" or (state.failures .. " FAILED"))
 if state.failures > 0 then rex.stop(1) end

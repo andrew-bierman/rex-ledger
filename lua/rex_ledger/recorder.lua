@@ -20,11 +20,42 @@ local MAX_QUEUE = 50 -- unsnippeted commands remembered per block
 -- Data directories this process already records, so a second run() is a no-op.
 local running = {}
 
--- ignored(cfg, rec): the command's first word or directory is on an opt-out list.
+-- command_word(line): the name of the command the line starts with, behind any
+-- NAME=value assignments ("FOO=1 pass show" runs pass), without its directory.
+-- The same rules as __rl_assign in hooks/ledger.sh.
+local function command_word(line)
+  local i = line:find("%S")
+  while i do
+    local _, e = line:find("^[%a_][%w_]*%+?=", i)
+    if not e then break end
+    local j = e + 1
+    while j <= #line and not line:find("^%s", j) do
+      local c, last = line:sub(j, j), nil
+      if c == "'" then
+        last = line:find("'", j + 1, true)
+      elseif c == '"' then
+        local k = j + 1
+        while k <= #line and line:sub(k, k) ~= '"' do k = k + (line:sub(k, k) == "\\" and 2 or 1) end
+        last = k
+      elseif c == "\\" then
+        last = j + 1
+      elseif line:find("^%$%(", j) then
+        last = line:find(")", j + 2, true)
+      end
+      j = (last or j) + 1
+    end
+    local after = line:find("%S", j)
+    if not after then break end -- assignments only
+    i = after
+  end
+  local word = i and line:match("^%S+", i)
+  return word and word:match("([^/]*)$")
+end
+
+-- ignored(cfg, rec): the command's name or directory is on an opt-out list.
 function M.ignored(cfg, rec)
-  local word = (rec.cmd or ""):match("^%s*(%S+)")
+  local word = command_word(rec.cmd or "")
   if word then
-    word = word:match("([^/]*)$")
     for _, c in ipairs(cfg.ignore_cmds or {}) do
       if c == word then return true end
     end

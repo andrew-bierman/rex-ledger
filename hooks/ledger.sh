@@ -204,9 +204,10 @@ __rl_auth='(Authorization:[[:blank:]]*)([^A-Za-z[:space:]"%$]|[A-Za-z]+([^]A-Za-
 # Quotes are put in here, not with the list: __rl_redact finds this pattern by
 # comparing strings, and zsh writes the list's quotes as \' (same for mysql).
 __rl_auth=${__rl_auth//\%/\'}
-# user:password@ in a URL. __rl_redact puts the @ back, as redact.lua does: with
-# different text the recorder cannot find the command line in the pane.
-__rl_url='(://[^/:@[:space:]]*:)[^/[:space:]]+@'
+# user:password@ in a URL; the user may hold an @ (user@server). __rl_redact
+# puts the last @ back, as redact.lua does: with different text the recorder
+# cannot find the command line in the pane.
+__rl_url='(://[^/:[:space:]]*:)[^/[:space:]]+@'
 __RL_REDACT_RES=(
   '((^|[^A-Za-z0-9])(ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|sk-|xox[abprs]-|AKIA|eyJ))[A-Za-z0-9_.-]{12,}'
   '(Bearer[[:space:]]+)[A-Za-z0-9._~+/=-]{8,}'
@@ -312,19 +313,49 @@ __rl_redact() {
   REPLY=$s
 }
 
+# One leading NAME=value word and the blanks after it: "FOO=1 pass show" runs pass.
+__rl_q="'"
+__rl_assign='^[A-Za-z_][A-Za-z0-9_]*[+]?=([$]?'"${__rl_q}[^${__rl_q}]*${__rl_q}"'|"(\\.|[^"\\])*"|\\.|[$][(][^)]*[)]|[^[:space:]"\\'"$__rl_q"'])*[[:space:]]+'
+unset __rl_q
+
+# __rl_command_word LINE -> REPLY is the name of the command the line starts
+# with, without its assignments and directory.
+__rl_command_word() {
+  local w=$1
+  local -a rematch=()
+  if [ "$__RL_SHELL" = zsh ]; then
+    setopt localoptions norematchpcre 2>/dev/null
+    local MATCH MBEGIN MEND
+    local -a match mbegin mend
+  else
+    rematch=("${BASH_REMATCH[@]}") # see __rl_redact
+  fi
+  w=${w#"${w%%[![:space:]]*}"}
+  # Matching is far too slow on a huge value (seconds at 100 KB), and this runs
+  # before the prompt returns: a name is only looked for in the first 4096.
+  w=${w:0:4096}
+  while [[ $w =~ $__rl_assign ]]; do
+    if [ "$__RL_SHELL" = zsh ]; then w=${w#"$MATCH"}; else w=${w#"${BASH_REMATCH[0]}"}; fi
+  done
+  if [ "$__RL_SHELL" != zsh ]; then
+    [ "${BASH_VERSINFO[0]}${BASH_VERSINFO[1]}" = 50 ] || BASH_REMATCH=("${rematch[@]}")
+  fi
+  w=${w%%[[:space:]]*}
+  REPLY=${w##*/}
+}
+
 # __rl_ignored CMD: succeeds when this command, the directory it started in or
 # the one it ended in is on an opt-out list (REX_LEDGER_IGNORE_CMDS /
 # REX_LEDGER_IGNORE_DIRS). The start counts: "deploy --key x; cd .." ran there.
 __rl_ignored() {
-  local w d dir IFS=$' \t\n'
+  local w d dir REPLY IFS=$' \t\n'
   [ "$__RL_SHELL" = zsh ] && setopt localoptions shwordsplit 2>/dev/null
   # Bash also globs the unquoted lists below: /data/[ab] became /data/a when
   # that existed, and was no longer ignored. (`local -` restores the option.)
   [ "$__RL_SHELL" = zsh ] || { local -; set -f; }
   if [ -n "${REX_LEDGER_IGNORE_CMDS-}" ]; then
-    w=${1#"${1%%[![:space:]]*}"}
-    w=${w%%[[:space:]]*}
-    w=${w##*/}
+    __rl_command_word "$1"
+    w=$REPLY
     for d in $REX_LEDGER_IGNORE_CMDS; do [ "$w" = "$d" ] && return 0; done
   fi
   if [ -n "${REX_LEDGER_IGNORE_DIRS-}" ]; then

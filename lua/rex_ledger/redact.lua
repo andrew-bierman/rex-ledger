@@ -332,7 +332,7 @@ function M.redact(text, extra)
     return nil
   end)
   -- user:password@host in URLs, up to the last @ before the path
-  text = text:gsub("(://[^/:@%s]*:)[^/%s]+@", "%1" .. MARK .. "@")
+  text = text:gsub("(://[^/:%s]*:)[^/%s]+@", "%1" .. MARK .. "@")
   text = redact_tool_flags(text)
   text = redact_flags(text)
   text = redact_assignments(text)
