@@ -117,6 +117,12 @@ function M.merge(opts)
     if cfg[k] ~= nil and type(v) ~= type(cfg[k]) then
       error(string.format("rex-ledger: option %s must be a %s, not a %s", k, type(cfg[k]), type(v)), 0)
     end
+    -- Entries that are not text raised later, in the recorder, for every snippet.
+    if LISTS[k] and k ~= "pager" then
+      for _, part in ipairs(v) do
+        if type(part) ~= "string" then error("rex-ledger: option " .. k .. " must be a list of strings", 0) end
+      end
+    end
     if MINIMUM[k] and v < MINIMUM[k] then error("rex-ledger: option " .. k .. " must be " .. MINIMUM[k] .. " or more", 0) end
     -- Whole numbers only, like the env vars. This also refuses NaN.
     if MINIMUM[k] and v ~= math.floor(v) then error("rex-ledger: option " .. k .. " must be a whole number", 0) end
