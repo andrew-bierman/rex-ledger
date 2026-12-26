@@ -14,9 +14,11 @@ Treat the data directory like your shell history.
 | `Authorization:` headers and `Bearer` tokens | yes | yes | yes |
 | Prefixes `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `sk-`, `AKIA` | yes | yes | `ghp_`, `sk-`, `AKIA` |
 | Prefixes `github_pat_`, `glpat-`, `xox[abprs]-`, JWT `eyJ` | yes | yes | `xoxb-` |
+| Prefixes `npm_`, `sk_live_`, `sk_test_`, `rk_live_`, `hf_`, `AIza` | yes | yes | all |
 | `user:password@` in URLs | yes | yes | yes |
 | `mysql -pPASSWORD` (also mysqldump, mysqladmin, mariadb) | yes | yes | yes |
 | `sshpass -p PASSWORD` | yes | yes | snippets only |
+| `docker login -p PASSWORD` (also podman, buildah, nerdctl) | yes | yes | yes |
 | `curl -u user:pass` (also `-u :pass`, `-sSu`), `--user`, `--proxy-user` | yes | yes | yes |
 | Private key blocks, also with one end cut off | no | yes | yes |
 | JSON `"password": "..."` | no | yes | yes |

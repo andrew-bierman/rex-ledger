@@ -122,9 +122,42 @@ __rl_cut() {
   REPLY=$s
 }
 
+# __rl_utf8 STRING -> REPLY is STRING with each byte that is not part of a valid
+# UTF-8 sequence (a latin-1 file name, binary pasted in, an overlong form or a
+# surrogate) replaced by U+FFFD. JSON parsers refuse such bytes, and one bad
+# byte made the whole record unreadable, so the command vanished from search.
+# Plain ASCII, the usual case, costs one pattern match.
+__rl_utf8() {
+  local LC_ALL=C s=$1 out= head
+  [ "$__RL_SHELL" = zsh ] && setopt localoptions nomultibyte 2>/dev/null
+  case $s in
+    *[$'\x80'-$'\xff']*) ;;
+    *) REPLY=$s; return 0 ;;
+  esac
+  while :; do
+    head=${s%%[$'\x80'-$'\xff']*}
+    out+=$head
+    s=${s#"$head"}
+    [ -n "$s" ] || break
+    case $s in
+      [$'\xc2'-$'\xdf'][$'\x80'-$'\xbf']*) out+=${s:0:2}; s=${s:2} ;;
+      $'\xe0'[$'\xa0'-$'\xbf'][$'\x80'-$'\xbf']*) out+=${s:0:3}; s=${s:3} ;;
+      [$'\xe1'-$'\xec'][$'\x80'-$'\xbf'][$'\x80'-$'\xbf']*) out+=${s:0:3}; s=${s:3} ;;
+      $'\xed'[$'\x80'-$'\x9f'][$'\x80'-$'\xbf']*) out+=${s:0:3}; s=${s:3} ;;
+      [$'\xee'-$'\xef'][$'\x80'-$'\xbf'][$'\x80'-$'\xbf']*) out+=${s:0:3}; s=${s:3} ;;
+      $'\xf0'[$'\x90'-$'\xbf'][$'\x80'-$'\xbf'][$'\x80'-$'\xbf']*) out+=${s:0:4}; s=${s:4} ;;
+      [$'\xf1'-$'\xf3'][$'\x80'-$'\xbf'][$'\x80'-$'\xbf'][$'\x80'-$'\xbf']*) out+=${s:0:4}; s=${s:4} ;;
+      $'\xf4'[$'\x80'-$'\x8f'][$'\x80'-$'\xbf'][$'\x80'-$'\xbf']*) out+=${s:0:4}; s=${s:4} ;;
+      *) out+=$'\xef\xbf\xbd'; s=${s:1} ;;
+    esac
+  done
+  REPLY=$out
+}
+
 # __rl_esc STRING -> REPLY holds STRING escaped for use inside a JSON string.
 __rl_esc() {
-  local s=$1
+  __rl_utf8 "$1"
+  local s=$REPLY
   s=${s//\\/\\\\}
   s=${s//\"/\\\"}
   s=${s//$'\n'/\\n}
@@ -209,7 +242,7 @@ __rl_auth=${__rl_auth//\%/\'}
 # cannot find the command line in the pane.
 __rl_url='(://[^/:[:space:]]*:)[^/[:space:]]+@'
 __RL_REDACT_RES=(
-  '((^|[^A-Za-z0-9])(ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|sk-|xox[abprs]-|AKIA|eyJ))[A-Za-z0-9_.-]{12,}'
+  '((^|[^A-Za-z0-9])(ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|sk-|sk_live_|sk_test_|rk_live_|npm_|hf_|AIza|xox[abprs]-|AKIA|eyJ))[A-Za-z0-9_.-]{12,}'
   '(Bearer[[:space:]]+)[A-Za-z0-9._~+/=-]{8,}'
   '(Authorization:?[[:space:]]*[A-Za-z]+[[:space:]]+)[^[:space:]"%]{8,}'
   "$__rl_auth"
@@ -241,6 +274,8 @@ __RL_REDACT_TOOLS=(
   '(curl[^|;&]*[[:space:]](-[A-Za-z]*u|--(proxy-)?user)[[:space:]=]*[^:[:space:]"%]*:)'"$__rl_word1"
   "$__RL_REDACT_MYSQL"
   '(sshpass([[:space:]]+-(v|P[[:space:]]*("[^"]*"|%[^%]*%|[^[:space:]"%]+)))*[[:space:]]+-p[[:space:]]*)'"$__rl_word1"
+  # docker login -u NAME -p PASSWORD (not docker run -p 80:80: "login" must come first)
+  '((docker|podman|buildah|nerdctl)[[:space:]]+login[^|;&]*[[:space:]]-p[[:space:]]*)'"$__rl_word1"
 )
 __RL_REDACT_TOOLS=("${__RL_REDACT_TOOLS[@]//\%/\'}")
 unset __rl_quoted __rl_more __rl_word __rl_word1 __rl_name __rl_auth __rl_p __rl_url
