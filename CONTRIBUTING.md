@@ -17,4 +17,9 @@ Notes from past reviews are in [docs/history/](docs/history/).
 
 # Releasing
 
-Bump `M.version` in [lua/rex_ledger/init.lua](lua/rex_ledger/init.lua) in a PR. After it merges and CI passes on `main`, the `release` job tags that commit `vX.Y.Z` and publishes a GitHub release with generated notes. `install.sh` and Amber version ranges pick up the new tag, so merge a bump only when `main` is ready to ship.
+Nobody edits a version number. When a merge to `main` contains a fix or a feature and CI passes on that commit, [version.yml](.github/workflows/version.yml) tags the next version and starts [release.yml](.github/workflows/release.yml), which publishes the GitHub release. `install.sh` picks up the new tag, so merge only what is ready to ship.
+
+- A feature or a breaking change raises the minor number, and any other change that ships raises the patch. Merges with only docs, tests or CI commits release nothing. The commit subjects decide: see the [table](https://github.com/andrew-bierman/.github#versionyml).
+- `M.version` in [lua/rex_ledger/init.lua](lua/rex_ledger/init.lua) reads `0.0.0` on branches, and the real number in the tag. A copy that reports `0.0.0` was installed from a branch.
+- To choose the next number yourself, raise `start` in [version.json](.github/version.json) in a PR.
+- Below 1.0, an Amber range such as `^0.2.0` picks up fixes in 0.2.x but not 0.3.0. After a minor release, raise the range in the README.
