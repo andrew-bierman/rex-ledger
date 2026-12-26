@@ -135,13 +135,20 @@ check "non-ASCII text survives; a C1 control character becomes a space or stays 
 # Bytes that are not UTF-8 (a latin-1 file name, an overlong form, a surrogate,
 # a cut sequence) used to land in the record as they were: a JSON parser then
 # refused the whole line and the command vanished from search.
+# Readline 8.2 in a UTF-8 locale drops/corrupts raw non-UTF-8 bytes piped to
+# stdin, so feed the interactive shell under LC_ALL=C and also test __rl_utf8
+# directly under LC_ALL=C.UTF-8.
 printf 'echo \xff\xfe bad\necho \xc0\x80 over\necho \xed\xa0\x80 surr\necho cut \xe6\x97\nls /tmp/caf\xe9\necho \xe2\x82\xac\xf0\x9f\x98\x80 fine\nexit\n' |
-  LC_ALL=C.UTF-8 run_shell badutf ''
+  LC_ALL=C run_shell badutf ''
 read -r n bad _ utf <<<"$(validate_dir "$BASE/badutf/data")"
 check "invalid UTF-8 bytes: every command is still recorded as valid JSON" '[ "$n" = 6 ] && [ "$bad" = 0 ] && [ "$utf" = 0 ]' "n=$n bad=$bad utf=$utf"
 C=$(cmds_of "$BASE/badutf/data")
 check "invalid UTF-8 bytes become U+FFFD; valid multibyte text is untouched" \
   '[[ $C == *"echo '$'\xef\xbf\xbd\xef\xbf\xbd'' bad"* && $C == *"ls /tmp/caf'$'\xef\xbf\xbd''"* && $C == *"echo '$'\xe2\x82\xac\xf0\x9f\x98\x80'' fine"* ]]' "$C"
+U=$(LC_ALL=C.UTF-8 REX_LEDGER_DIR=$BASE/esc-data HISTFILE=/dev/null bash --rcfile <(printf 'source %q\n' "$ROOT/hooks/ledger.sh") -ic \
+  '__rl_utf8 "$1"; printf "%s\n" "$REPLY"' _ $'\xff\xfe \xc0\x80 \xed\xa0\x80 \xe6\x97 \xe2\x82\xac\xf0\x9f\x98\x80' 2>/dev/null)
+check "__rl_utf8 under LC_ALL=C.UTF-8 replaces invalid sequences and keeps valid UTF-8" \
+  '[ "$U" = $'\''\xef\xbf\xbd\xef\xbf\xbd \xef\xbf\xbd\xef\xbf\xbd \xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd \xef\xbf\xbd\xef\xbf\xbd \xe2\x82\xac\xf0\x9f\x98\x80'\'' ]' "$U"
 C=$(REX_LEDGER_DIR=$BASE/esc-data HISTFILE=/dev/null bash --rcfile <(printf 'source %q\n' "$ROOT/hooks/ledger.sh") -ic \
   '__rl_str "$1"; printf "%s\n" "$REPLY"' _ $'a\tb\rc\nd\001e\177f\033[1m"q"\\' 2>/dev/null)
 check "JSON escaping: tab, CR, LF, quote and backslash are escaped; other control bytes become spaces" \
