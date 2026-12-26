@@ -332,6 +332,14 @@ expect_snippet url-anchor "$S1" "$B1" 'https://u:[REDACTED]@url-anchor'
 expect "$(snippets_of "$(id_of url-anchor)")" '.anchored and (.text | contains("hunter2") | not)'
 pass "recorder: a command with a URL password gets an anchored, redacted snippet"
 
+# Regression: with -p right after "docker login" the hook redacted the record,
+# and the snippet kept the password. Nothing in the store may hold it.
+type_cmd_as "$S1" "$B1" 'echo docker login -p hunter3 docker-anchor' 'echo docker login -p [REDACTED] docker-anchor'
+expect_snippet docker-anchor "$S1" "$B1" 'docker login -p [REDACTED] docker-anchor'
+expect "$(snippets_of "$(id_of docker-anchor)")" '.anchored and (.text | contains("hunter3") | not)'
+! grep -rq hunter3 "$DATA" || fail "docker login password stored under $DATA"
+pass "recorder: docker login -p PASSWORD gets an anchored, redacted snippet"
+
 # A pane closed while its command runs leaves no record and does not disturb the recorder.
 type_cmd "$S3" "$B7" 'echo before-the-close'
 rex send -s "$S3" -b "$B7" $'sleep 60; echo never-finished\r'

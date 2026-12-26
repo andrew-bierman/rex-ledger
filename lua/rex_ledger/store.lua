@@ -12,6 +12,12 @@ local MAX_DAYS = 36500 -- keeps every date in four-digit years
 
 local function day_of(ts) return os.date("%Y-%m-%d", ts) end
 
+-- day_start_ms: local midnight at the start of a YYYY-MM-DD day, in epoch ms.
+local function day_start_ms(day)
+  local y, m, d = day:match("^(%d+)%-(%d+)%-(%d+)$")
+  return os.time({ year = tonumber(y), month = tonumber(m), day = tonumber(d), hour = 0 }) * 1000
+end
+
 function M.path(cfg, kind, day) return string.format("%s/%s/%s.jsonl", cfg.dir, kind, day) end
 
 -- Day strings to look at for a window of `days`, newest first. One extra day
@@ -133,10 +139,32 @@ function M.search(cfg, filter)
   local since = (now - days * DAY) * 1000
   local query = filter.query and filter.query ~= "" and filter.query:lower() or nil
   local seen, out, skipped = {}, {}, 0
+  local held = {} -- matching rows not returned yet
+
+  -- flush moves the held rows that started at or after `floor` to out, newest
+  -- first, and returns true once the limit is reached.
+  local function flush(floor)
+    table.sort(held, function(a, b) return (a.ts or 0) > (b.ts or 0) end)
+    local rest = {}
+    for _, r in ipairs(held) do
+      if (r.ts or 0) < floor then
+        rest[#rest + 1] = r
+      else
+        local key = filter.unique and (r.cmd .. "\0" .. (r.cwd or ""))
+        if not key or not seen[key] then
+          if key then seen[key] = true end
+          out[#out + 1] = r
+          if #out >= limit then return true end
+        end
+      end
+    end
+    held = rest
+    return false
+  end
+
   for _, day in ipairs(window_days(cfg, days, now)) do
     local recs, bad = read_file(M.path(cfg, "commands", day), day)
     skipped = skipped + bad
-    table.sort(recs, function(a, b) return (a.ts or 0) > (b.ts or 0) end)
     for _, r in ipairs(recs) do
       local keep = r.kind == "command" and type(r.cmd) == "string" and (r.ts or 0) >= since
       if keep and filter.failed and (r.exit or 0) == 0 then keep = false end
@@ -144,16 +172,14 @@ function M.search(cfg, filter)
       if keep and filter.session and r.session ~= filter.session
         and not (filter.blocks and r.block and filter.blocks[r.block]) then keep = false end
       if keep and query and not (contains(r.cmd, query) or contains(r.cwd or "", query)) then keep = false end
-      if keep and filter.unique then
-        local key = r.cmd .. "\0" .. (r.cwd or "")
-        if seen[key] then keep = false else seen[key] = true end
-      end
-      if keep then
-        out[#out + 1] = r
-        if #out >= limit then return out, skipped end
-      end
+      if keep then held[#held + 1] = r end
     end
+    -- A file holds the commands that ended on its day. One that ran past
+    -- midnight can have started before commands in an older file, so it waits
+    -- for them; what started on this day is newer than all of those.
+    if #held > 0 and flush(day_start_ms(day)) then return out, skipped end
   end
+  flush(-math.huge)
   return out, skipped
 end
 
@@ -169,11 +195,12 @@ function M.find(cfg, id)
   return nil
 end
 
--- snippet returns the newest snippet record written for a command record.
+-- snippet returns the newest snippet record written for a command record. A row
+-- without a text (a hand edit) is none: the output action could not show it.
 function M.snippet(cfg, rec)
   local found
   for _, s in ipairs(read_file(M.path(cfg, "snippets", rec._day), rec._day)) do
-    if s.kind == "snippet" and s.cmd_id == rec.id then found = s end
+    if s.kind == "snippet" and s.cmd_id == rec.id and type(s.text) == "string" then found = s end
   end
   return found
 end

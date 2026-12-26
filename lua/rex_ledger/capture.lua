@@ -40,7 +40,9 @@ end
 -- relies on defaults targets the script's own block, not the event's.
 -- `transform`, when given, is applied to the captured text before the command
 -- line is looked for (the recorder passes the redactor, so a redacted command
--- record still matches the redacted pane text).
+-- record still matches the redacted pane text). When the recorded line is not
+-- found, the transformed one is tried: redact_patterns and the shapes only the
+-- redactor for panes masks are still readable in the record.
 function M.tail(session_id, block_id, max_bytes, cmd, transform)
   -- docs: reference/lua rex.call; method list from `rex api list`
   -- (com.superlogical.terminal.format, reference/lua rex.block.call table)
@@ -96,6 +98,10 @@ function M.tail(session_id, block_id, max_bytes, cmd, transform)
   local first_line = cmd and cmd:match("^[^\n]*")
   if first_line and #first_line >= 3 then
     local start = last_line_with(text, first_line)
+    if not start and transform then
+      local masked = transform(first_line)
+      if masked ~= first_line then start = last_line_with(text, masked) end
+    end
     if start then
       text = text:sub(start)
       anchored = true

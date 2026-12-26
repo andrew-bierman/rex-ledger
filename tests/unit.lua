@@ -629,5 +629,83 @@ do
 end
 -- END third audit.
 
+-- Fourth audit.
+do
+  -- "docker login" directly followed by -p: the hook redacted the command line,
+  -- but the snippet kept the password.
+  for _, t in ipairs({
+    "docker login -p LEAK -u me reg", "docker login -pLEAK reg", 'sudo docker login -p "one LEAK" -u me',
+    "echo a|podman login -p LEAK", "docker login -u me -p LEAK && nerdctl login -p LEAK", "$ docker \\\n> login -p LEAK",
+    "$ sshpass \\\n> -p LEAK ssh h", "sshpass -P 'x -e' -p LEAK ssh h",
+  }) do
+    local out = redact.redact(t)
+    check("redact: " .. t:gsub("\n", "\\n"), not out:find("LEAK", 1, true), out)
+  end
+  -- With -e, -f or -d sshpass has no -p of its own: this one is ssh's port.
+  for _, t in ipairs({ "sshpass -e ssh -p 2222 h", "sshpass -f file ssh -p 2222 h", "sshpass -v -d3 ssh -p 2222 h" }) do
+    check("redact keeps the rest: " .. t, redact.redact(t) == t, redact.redact(t))
+  end
+
+  -- The pane text is redacted before the command line is looked for, so the
+  -- line has to go through the same redaction: redact_patterns, or a shape only
+  -- redact.lua masks, is not in the recorded command.
+  local real = rex.call
+  local function tail(cmd, extra)
+    local screen = "junk\n$ " .. cmd .. "\nout\n$"
+    rex.call = function() return { content = screen, total = #screen } end
+    local r = capture.tail("s", "b", 4000, cmd, function(text) return redact.redact(text, extra) end)
+    rex.call = real
+    return r
+  end
+  local r = tail("deploy ZZ123 now", { "ZZ%d+" })
+  check("capture: a command that redact_patterns changes is still the anchor", r.anchored and r.text == "$ deploy [REDACTED] now\nout\n$", r.text)
+  r = tail("find /var/lib/mysql -print")
+  check("capture: so is one that only redact.lua changes", r.anchored and r.text:sub(1, 6) == "$ find", r.text)
+
+  -- A day file goes by when a command ended, ts by when it started: one that ran
+  -- past midnight came before commands started after it.
+  local actions = require("rex_ledger.actions")
+  local cfg = fresh("audit4-order")
+  local hour = 3600 * 1000
+  local yesterday, before = store.day_of(os.time() - 86400), store.day_of(os.time() - 2 * 86400)
+  write(store.path(cfg, "commands", today), row("now", "ls") .. row("long", "vim", clock - 60 * hour))
+  write(store.path(cfg, "commands", yesterday), row("mid", "vim", clock - 26 * hour) .. row("mid2", "make", clock - 27 * hour))
+  write(store.path(cfg, "commands", before), row("old", "pwd", clock - 55 * hour))
+  local got = ids((store.search(cfg, { unique = false })))
+  check("store: search is newest first across day files", got == "now,mid,mid2,old,long", got)
+  got = ids((store.search(cfg, { unique = false, limit = 2 })))
+  check("store: limit keeps the newest across day files", got == "now,mid", got)
+  got = ids((store.search(cfg, { unique = true })))
+  check("store: unique keeps the newest of identical commands", got == "now,mid,mid2,old", got)
+  got = ids((store.search(cfg, { unique = false, limit = 5, days = 90 })))
+  check("store: a long window has the same order", got == "now,mid,mid2,old,long", got)
+
+  -- A snippet row without a text raised "attempt to concatenate" in the output action.
+  cfg = fresh("audit4-output")
+  local path = store.path(cfg, "snippets", today)
+  local rec = { id = "s1", _day = today, cmd = "ls" }
+  write(path, '{"v":1,"kind":"snippet","cmd_id":"s1","anchored":true}\n{"v":1,"kind":"snippet","cmd_id":"s1","text":5}\n')
+  local ok, res, err = pcall(actions.output, cfg, { session_id = "s" }, rec, { view = true })
+  check("actions: a snippet row without a text is no recorded output", ok and res == nil and tostring(err):find("no output recorded", 1, true), ok and err or res)
+  write(path, '{"v":1,"kind":"snippet","cmd_id":"s1","anchored":true,"text":"good"}\n{"v":1,"kind":"snippet","cmd_id":"s1"}\n')
+  local snip = store.snippet(cfg, rec)
+  check("store: such a row does not hide the snippet before it", snip and snip.text == "good", snip and snip.text)
+
+  -- A view file that could not be written was opened in the pager all the same.
+  local full = io.open("/dev/full", "r")
+  if full then
+    full:close()
+    write(path, '{"v":1,"kind":"snippet","cmd_id":"s1","anchored":true,"text":"good"}\n')
+    assert(store.mkdir(cfg.view_dir, true))
+    assert(rex.exec({ "ln", "-sf", "/dev/full", store.view_path(cfg, "s1") }).ok)
+    local new_window, opened = rex.session.new_window, false
+    rex.session.new_window = function() opened = true; return { window_id = "w" } end
+    ok, res, err = pcall(actions.output, cfg, { session_id = "s" }, rec, { view = true })
+    rex.session.new_window = new_window
+    check("actions: a full disk is reported, not shown as empty output", ok and res == nil and err ~= nil and not opened, tostring(res) .. " " .. tostring(err))
+  end
+end
+-- END fourth audit.
+
 print(state.failures == 0 and "ALL PASSED" or (state.failures .. " FAILED"))
 if state.failures > 0 then rex.stop(1) end
