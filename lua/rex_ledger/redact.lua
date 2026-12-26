@@ -101,7 +101,7 @@ local function redact_prefixes(text)
 end
 
 -- NAME=value, NAME: value and "NAME": "value" where NAME mentions a secret word.
-local SECRET_WORDS = { "secret", "token", "password", "passwd", "api_key", "apikey", "api-key", "private_key",
+local SECRET_WORDS = { "secret", "token", "password", "passwd", "passphrase", "api_key", "apikey", "api-key", "private_key",
   "privatekey", "private-key", "access_key", "accesskey", "access-key", "credential", "_key" }
 
 local function redact_assignments(text)
@@ -149,7 +149,7 @@ end
 
 -- --password x, -token x, --api-key x: a flag whose name mentions a secret
 -- word, then its value.
-local FLAG_WORDS = { "password", "passwd", "secret", "token", "apikey", "api-key", "api_key" }
+local FLAG_WORDS = { "password", "passwd", "passphrase", "secret", "token", "apikey", "api-key", "api_key" }
 
 local function redact_flags(text)
   local spans, init = {}, 1
