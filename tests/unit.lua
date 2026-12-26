@@ -306,6 +306,8 @@ for _, t in ipairs({
   "mysql -pLEAK -P3306 db", "https://u:p@LEAK@host/r", "tool --password 'one LEAK' x", "sshpass -p LEAK ssh h",
   "$ curl \\\n>   -u alice:LEAK https://h", "$ mysql -u root \\\n> -pLEAK", "AUTHORIZATION: Basic LEAKLEAK",
   '{"password": "LEAK", "a": 1}', "ghp_LEAKLEAKLEAKLEAK", "xoxb-LEAKLEAKLEAK",
+  "docker login -u me -p LEAK reg.example.com", "podman login reg -u me -p LEAK",
+  "npm_LEAKLEAKLEAKLEAKLEAK", "sk_live_LEAKLEAKLEAKLEAK", "hf_LEAKLEAKLEAKLEAKLEAK", "AIzaLEAKLEAKLEAKLEAKLEAK", "rk_test_x sk_test_LEAKLEAKLEAKLEAK",
   "LEAK\n-----END RSA PRIVATE KEY-----\n$", "-----BEGIN PRIVATE KEY-----\nLEAK",
   "-----BEGIN PGP PRIVATE KEY BLOCK-----\nLEAK\n-----END PGP PRIVATE KEY BLOCK-----",
 }) do
@@ -318,6 +320,8 @@ for t, want in pairs({
   ['curl -d "token=x" http://keep "y"'] = 'curl -d "token=[REDACTED]" http://keep "y"',
   ['{"password": "x", "a": 1}'] = '{"password": "[REDACTED]", "a": 1}',
   ["mkdir -pv a"] = "mkdir -pv a",
+  ["docker run -p 8080:80 nginx"] = "docker run -p 8080:80 nginx",
+  ["docker login -u me -p x reg"] = "docker login -u me -p [REDACTED] reg",
 }) do
   check("redact keeps the rest: " .. t, redact.redact(t) == want, redact.redact(t))
 end

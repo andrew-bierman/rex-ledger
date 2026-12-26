@@ -87,7 +87,8 @@ echo "== basics, redaction, privacy"
 printf '%s\n' 'echo hi "q" \\ back' 'false' 'export SECRET_TOKEN=sk-live-abc123' \
   'mysql -u root -pHunter2pass db' 'curl -H "Authorization: Bearer ghp_abcdefghijklmnopqrstuvwxyz0123" x' \
   'echo AKIAABCDEFGHIJKLMNOP' 'git clone https://u:pw123@example.com/r.git' 'mkdir -pv a' \
-  'run --password hunter2 now' 'exit' | run_shell basic ''
+  'run --password hunter2 now' 'echo npm_abcdefghijklmnopqrstuvwxyz0123456789' 'echo docker login -u me -p dockerpw123 reg.example.com' 'echo docker run -p 8080:80 nginx' \
+  'echo sk_live''_abcdefghijklmnopqrstuvwx hf_abcdefghijklmnopqrstuvwxyzABCD AIzaSyA1234567890abcdefghijklmnop' 'exit' | run_shell basic ''
 C=$(cmds_of "$BASE/basic/data")
 check "quotes and backslashes survive" '[[ $C == *"echo hi \"q\" \\\\ back"* ]]'
 check "SECRET_TOKEN value redacted" '[[ $C == *"export SECRET_TOKEN=[REDACTED]"* && $C != *abc123* ]]' "$C"
@@ -95,6 +96,9 @@ check "mysql -p password redacted" '[[ $C == *"-p[REDACTED] db"* && $C != *Hunte
 check "bearer and ghp token redacted" '[[ $C != *ghp_abcdefghijklmnop* ]]'
 check "AKIA key redacted" '[[ $C != *AKIAABCDEFGHIJKLMNOP* ]]'
 check "url password redacted" '[[ $C != *pw123* ]]'
+check "docker login -p password redacted, docker run -p kept" '[[ $C != *dockerpw123* && $C == *"echo docker login -u me -p [REDACTED] reg.example.com"* && $C == *"echo docker run -p 8080:80 nginx"* ]]' "$C"
+check "npm, stripe, hugging face and google api key prefixes redacted" \
+  '[[ $C != *npm_abcdefgh* && $C != *sk_live_abcdefgh* && $C != *hf_abcdefgh* && $C != *AIzaSyA12345* ]]' "$C"
 check "--password value redacted" '[[ $C != *hunter2* ]]'
 check "mkdir -pv is not mistaken for a password" '[[ $C == *"mkdir -pv a"* ]]'
 check "data dir is mode 700" '[ "$(file_mode "$BASE/basic/data")" = 700 ]'
@@ -128,6 +132,23 @@ check "multi-line commands and here-documents keep their newlines" \
 # characters there, so they stay: still valid UTF-8 and valid JSON.
 check "non-ASCII text survives; a C1 control character becomes a space or stays whole" \
   '[[ $C == *"echo '$'\xc3\xa9\xe6\x97\xa5''  end"* || $C == *"echo '$'\xc3\xa9\xe6\x97\xa5 \xc2\x85''end"* ]]' "$C"
+# Bytes that are not UTF-8 (a latin-1 file name, an overlong form, a surrogate,
+# a cut sequence) used to land in the record as they were: a JSON parser then
+# refused the whole line and the command vanished from search.
+# Readline 8.2 in a UTF-8 locale drops/corrupts raw non-UTF-8 bytes piped to
+# stdin, so feed the interactive shell under LC_ALL=C and also test __rl_utf8
+# directly under LC_ALL=C.UTF-8.
+printf 'echo \xff\xfe bad\necho \xc0\x80 over\necho \xed\xa0\x80 surr\necho cut \xe6\x97\nls /tmp/caf\xe9\necho \xe2\x82\xac\xf0\x9f\x98\x80 fine\nexit\n' |
+  LC_ALL=C run_shell badutf ''
+read -r n bad _ utf <<<"$(validate_dir "$BASE/badutf/data")"
+check "invalid UTF-8 bytes: every command is still recorded as valid JSON" '[ "$n" = 6 ] && [ "$bad" = 0 ] && [ "$utf" = 0 ]' "n=$n bad=$bad utf=$utf"
+C=$(cmds_of "$BASE/badutf/data")
+check "invalid UTF-8 bytes become U+FFFD; valid multibyte text is untouched" \
+  '[[ $C == *"echo '$'\xef\xbf\xbd\xef\xbf\xbd'' bad"* && $C == *"ls /tmp/caf'$'\xef\xbf\xbd''"* && $C == *"echo '$'\xe2\x82\xac\xf0\x9f\x98\x80'' fine"* ]]' "$C"
+U=$(LC_ALL=C.UTF-8 REX_LEDGER_DIR=$BASE/esc-data HISTFILE=/dev/null bash --rcfile <(printf 'source %q\n' "$ROOT/hooks/ledger.sh") -ic \
+  '__rl_utf8 "$1"; printf "%s\n" "$REPLY"' _ $'\xff\xfe \xc0\x80 \xed\xa0\x80 \xe6\x97 \xe2\x82\xac\xf0\x9f\x98\x80' 2>/dev/null)
+check "__rl_utf8 under LC_ALL=C.UTF-8 replaces invalid sequences and keeps valid UTF-8" \
+  '[ "$U" = $'\''\xef\xbf\xbd\xef\xbf\xbd \xef\xbf\xbd\xef\xbf\xbd \xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd \xef\xbf\xbd\xef\xbf\xbd \xe2\x82\xac\xf0\x9f\x98\x80'\'' ]' "$U"
 C=$(REX_LEDGER_DIR=$BASE/esc-data HISTFILE=/dev/null bash --rcfile <(printf 'source %q\n' "$ROOT/hooks/ledger.sh") -ic \
   '__rl_str "$1"; printf "%s\n" "$REPLY"' _ $'a\tb\rc\nd\001e\177f\033[1m"q"\\' 2>/dev/null)
 check "JSON escaping: tab, CR, LF, quote and backslash are escaped; other control bytes become spaces" \

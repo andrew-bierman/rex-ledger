@@ -74,7 +74,7 @@ local function word_end(text, i)
 end
 
 -- Token prefixes: PREFIX followed by at least 12 token characters.
-local PREFIXES = { "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "sk-", "akia", "eyj",
+local PREFIXES = { "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_", "glpat-", "sk-", "sk_live_", "sk_test_", "rk_live_", "npm_", "hf_", "aiza", "akia", "eyj",
   "xoxa-", "xoxb-", "xoxp-", "xoxr-", "xoxs-" }
 
 local function redact_prefixes(text)
@@ -225,6 +225,11 @@ local function redact_tool_flags(text)
   -- sshpass takes one password; a later -p belongs to the command it runs
   -- (sshpass -p PASSWORD ssh -p 2222 host).
   text = redact_tool(text, "sshpass", "%s%-p%s*", word, true)
+  -- docker login -u NAME -p PASSWORD; "login" must come first, so docker run -p
+  -- 80:80 stays as typed.
+  for _, engine in ipairs({ "docker", "podman", "buildah", "nerdctl" }) do
+    text = redact_tool(text, engine, "%s+login%s[^|;&]-%s%-p%s*", word, true)
+  end
   local function user_password(i)
     local _, at = text:find("^[%s=]*", i)
     at = math.max(at or i - 1, i - 1) + 1
