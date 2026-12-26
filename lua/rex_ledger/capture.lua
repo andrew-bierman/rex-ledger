@@ -27,8 +27,12 @@ local function last_line_with(text, needle)
     from = s + 1
   end
   if not found then return nil end
-  local before = text:sub(1, found - 1)
-  return (before:match("^.*()\n") or 0) + 1
+  -- Walk back to the previous newline: "^.*()\n" raises "pattern/input too
+  -- complex" in this Rex build once the text before the command passes ~1 MB.
+  for i = found - 1, 1, -1 do
+    if text:byte(i) == 10 then return i + 1 end
+  end
+  return 1
 end
 
 -- tail returns { text, total, truncated, anchored } or nil and an error.

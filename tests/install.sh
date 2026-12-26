@@ -93,6 +93,12 @@ run "$SRC" "" >"$W/out3"
 grep -q 'already loads rex-ledger' "$W/out3" || fail "already-wired not detected"
 [ "$(cksum <"$CFG/init.lua")" = "$before" ] || fail "init.lua changed on re-run"
 
+# The dofile form that init.lua's header documents is wired too.
+: >"$CFG/init.lua"
+echo 'dofile(os.getenv("HOME") .. "/.config/rex/plugins/rex-ledger/init.lua").setup{}' >>"$CFG/init.lua"
+run "$SRC" "" >"$W/out-dofile"
+grep -q 'already loads rex-ledger' "$W/out-dofile" || fail "dofile form not detected as already wired"
+
 # The cases below each install into their own config dir from their own real upstream repo.
 g() { git -C "$1" -c user.name=t -c user.email=t@example.invalid "${@:2}"; }
 mkup() { git clone -q "$SRC" "$W/$1" && git -C "$W/$1" checkout -q -B main && echo "$W/$1"; }

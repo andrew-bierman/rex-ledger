@@ -410,6 +410,20 @@ do
   r = tail("a" .. string.rep("\226\130\172", 4000), 4000, "cat u")
   check("capture: a cut inside a UTF-8 character drops its tail bytes", r.text:sub(1, 3) == "\226\130\172" and #r.text == 3999, #r.text)
 end
+do
+  -- last_line_with used "^.*()\n", which raises "pattern/input too complex" once
+  -- the text before the anchored command passes about 1 MB (snippet_bytes is
+  -- configurable up to 1e9).
+  local real = rex.call
+  local screen = string.rep("line of output\n", 100000) .. "$ cat big\nout\n$"
+  rex.call = function(method, _p)
+    if method:find("format$") then return { content = screen, total = #screen } end
+    return { data = "", eof = true }
+  end
+  local ok, r = pcall(capture.tail, "s", "b", #screen, "cat big")
+  rex.call = real
+  check("capture: anchoring after more than 1 MB of output does not raise", ok and r and r.anchored and r.text:sub(1, 9) == "$ cat big", ok and r and r.text and r.text:sub(1, 20) or r)
+end
 -- END redaction and capture subsystem.
 
 -- Config: values from `rex do recorder.lua k=v` are strings.

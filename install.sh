@@ -71,7 +71,7 @@ git -C "$PLUGIN_DIR" -c advice.detachedHead=false checkout -q --detach "$CHECKOU
 echo "==> installed rex-ledger $REF ($(git -C "$PLUGIN_DIR" rev-parse --short HEAD)) in $PLUGIN_DIR"
 
 echo
-if [ -f "$INIT" ] && grep -Eq '^[[:space:]]*([^-[:space:]]|-[^-]).*plugins\.rex-ledger' "$INIT"; then
+if [ -f "$INIT" ] && grep -Eq '^[[:space:]]*([^-[:space:]]|-[^-]).*plugins[./]rex-ledger' "$INIT"; then
   echo "==> $INIT already loads rex-ledger; left unchanged"
 else
   echo "==> Add this to $INIT (create the file if needed; this installer never edits it):"
