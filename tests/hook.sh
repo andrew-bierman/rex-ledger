@@ -258,6 +258,17 @@ check "a 16 KB token is redacted in under 2 s" '[ $((t1 - t0)) -lt 2000000 ]' "$
 printf 'export PASSWORD="LEAK%s"\nexit\n' "$(printf 'z%.0s' $(seq 1 17000))" | run_shell bigsecret ''
 check "a secret longer than the first cut does not leak" '[[ $(cmds_of "$BASE/bigsecret/data") == *PASSWORD=* && $(cmds_of "$BASE/bigsecret/data") != *LEAK* ]]'
 
+echo 'postgres://user@srv:LEAK@srv.example.com/db' >"$BASE/urlat"
+C=$(redact_lines "$BASE/urlat")
+check "a URL user name with an @: the password is redacted" '[ "$C" = "postgres://user@srv:[REDACTED]@srv.example.com/db" ]' "$C"
+printf '%s\n' 'FOO=1 true ign-a' "A='x y' B=\"p q\" true ign-b" 'X=$(echo 1) Y+=a\ b /usr/bin/true ign-c' \
+  '[[ abc =~ b ]]' 'Z=1 true ign-d' 'echo "match=${BASH_REMATCH[0]}"' 'FOO=true echo kept-a' "FOO='true x' echo kept-b" 'exit' |
+  run_shell ignassign 'export REX_LEDGER_IGNORE_CMDS=true'
+C=$(cmds_of "$BASE/ignassign/data")
+check "an ignored command behind NAME=value assignments is not recorded" '[[ $C != *ign-* && $C == *kept-a* && $C == *kept-b* ]]' "$C"
+[ "${BASH_VERSINFO[0]}${BASH_VERSINFO[1]}" = 50 ] ||
+  check "matching the ignore list leaves BASH_REMATCH alone" 'grep -q "^match=b" "$BASE/ignassign/out"' "$(cat "$BASE/ignassign/out")"
+
 echo "== the user's shell is left alone"
 printf '%s\n' 'read' 'typed' 'echo "reply=$REPLY"' '[[ abc =~ b ]]' 'echo "match=${BASH_REMATCH[0]}"' \
   'echo x y' 'echo "last=$_"' 'exit' | run_shell vars ''
@@ -619,6 +630,13 @@ PY'
     run_zsh zsh-ign 'export REX_LEDGER_IGNORE_CMDS="pass gpg"; export REX_LEDGER_IGNORE_DIRS=/usr/bin:/var/tmp'
   C=$(cmds_of "$BASE/zsh-ign/data")
   check "zsh: ignored command and directory are not recorded" '[[ $C != *"pass show"* && $C == *"echo kept"* && $C != *in-ignored-dir* ]]' "$C"
+
+  printf '%s\n' 'FOO=1 true ign-a' "A='x y' B=\"p q\" true ign-b" 'X=$(echo 1) Y+=a\ b /usr/bin/true ign-c' \
+    'FOO=true echo kept-a' "FOO='true x' echo kept-b" 'exit' | run_zsh zsh-ignassign 'export REX_LEDGER_IGNORE_CMDS=true'
+  C=$(cmds_of "$BASE/zsh-ignassign/data")
+  check "zsh: an ignored command behind NAME=value assignments is not recorded" '[[ $C != *ign-* && $C == *kept-a* && $C == *kept-b* ]]' "$C"
+  C=$(redact_lines_zsh "$BASE/urlat")
+  check "zsh: a URL user name with an @: the password is redacted" '[ "$C" = "postgres://user@srv:[REDACTED]@srv.example.com/db" ]' "$C"
 
   printf '%s\n' "cd '$BASE/ignlink/in'" 'echo via-symlink' "cd '$BASE/ignother'" 'echo ign-kept' 'exit' |
     run_zsh zsh-ignsym "export REX_LEDGER_IGNORE_DIRS='$BASE/ignreal'"

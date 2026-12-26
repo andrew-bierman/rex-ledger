@@ -536,7 +536,7 @@ function M.define(cfg)
         return true
       end
       local dry, ids = store.forget(active_cfg, match, { all = args.all, dry = true })
-      if dry.commands == 0 and dry.snippets == 0 then return { message = "nothing matches", forgotten = dry } end
+      if dry.commands == 0 and dry.snippets == 0 and (dry.leftovers or 0) == 0 then return { message = "nothing matches", forgotten = dry } end
       if args.confirm ~= true then
         local choice, why = rex.ui.pick({
           title = string.format("Delete %d commands and %d snippets?", dry.commands, dry.snippets),
