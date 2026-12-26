@@ -275,6 +275,20 @@ do
   check("forget: all removes the view files and leaves other files in view_dir",
     read(mine) == nil and read(old) == nil and read(store.view_path(cfg, "fresh")) == nil and read(notes) ~= nil and read(todo) ~= nil)
 end
+do
+  -- A snippet file whose last write was cut short must not swallow the next one.
+  local cfg = fresh("store-torn")
+  local path = store.path(cfg, "snippets", today)
+  local rec = { id = "s1", _day = today }
+  write(path, '{"v":1,"kind":"snip')
+  assert(store.append(cfg, "snippets", today, { kind = "snippet", cmd_id = "s1", text = "one" }))
+  assert(store.append(cfg, "snippets", today, { kind = "snippet", cmd_id = "s1", text = "two" }))
+  local snip = store.snippet(cfg, rec)
+  check("store: append after a cut-short line starts a new one", snip and snip.text == "two" and store.count_lines(path) == 3, read(path))
+  write(path, "")
+  assert(store.append(cfg, "snippets", today, { kind = "snippet", cmd_id = "s1", text = "three" }))
+  check("store: append to an empty file adds no blank line", read(path):sub(1, 1) == "{", read(path))
+end
 -- END store subsystem.
 
 -- Redaction: the hook's shapes, plus those only output has.
@@ -336,6 +350,8 @@ do
     'curl -H "Authorization: LEAKLEAKLEAK12" h', "authorization:\tLEAK-0123456789",
     'curl -d "{\\"password\\": \\"one LEAK\\"}" h', 'curl -d "{\\"api_key\\":\\"LEAK\\"}" h',
     "tool --client_secret LEAK", "tool --db_password 'one LEAK'", "tool --api_key LEAK", "tool --token2 LEAK",
+    "curl -u :LEAK h", "curl -sSu user:LEAK h", "curl -uubuntu:LEAK h", "curl --proxy-user u:LEAK h",
+    "[default]\naws_secret_access_key = LEAK/abc", 'password = "one LEAK"', "api_token\t=\tLEAK",
     "mysql -p'a;LEAK' db", "echo a; curl h -u u:LEAK | cat; curl --user v:LEAK h",
   }) do
     local out = redact.redact(t)
@@ -348,6 +364,9 @@ do
     ["Authorization: Negotiate abcdefgh12"] = "Authorization: Negotiate [REDACTED]",
     ["sshpass -p fake-pass ssh -p 2222 h"] = "sshpass -p [REDACTED] ssh -p 2222 h",
     ["ls --color_mode auto"] = "ls --color_mode auto",
+    ['if [ "$TOKEN" == "x" ]; then'] = 'if [ "$TOKEN" == "x" ]; then',
+    ["token == null"] = "token == null",
+    ["curl -sSu user http://h"] = "curl -sSu user http://h",
   }) do
     check("redact keeps the rest: " .. t, redact.redact(t) == want, redact.redact(t))
   end
@@ -388,6 +407,10 @@ do
   local cfg = config.merge({ ignore_dirs = "/a:/b", redact_patterns = "Z%d+" })
   check("config: list options split like their env vars", #cfg.ignore_dirs == 2 and cfg.redact_patterns[1] == "Z%d+")
   check("config: wrong types are refused", not pcall(config.merge, { snippet_bytes = "many" }))
+  local home = os.getenv("HOME")
+  cfg = config.merge({ dir = "~/ledger", view_dir = "~" })
+  check("config: ~ in dir and view_dir is the home directory", cfg.dir == home .. "/ledger" and cfg.view_dir == home, cfg.dir)
+  check("config: ~ elsewhere in dir is kept", config.merge({ dir = "/a/~/b" }).dir == "/a/~/b" and config.merge({ dir = "~x/b" }).dir == "~x/b")
   check("config: snippet_bytes=0 is refused", not pcall(config.merge, { snippet_bytes = 0 }))
 end
 
@@ -438,6 +461,12 @@ do
   local ok, items = pcall(actions.items, { { id = "odd", cmd = "ls", cwd = 7, ts = clock } })
   check("actions: a row whose cwd is not text still gets a picker item", ok and items[1].subtitle:sub(1, 1) == "7", items)
 
+  -- rex.ui.pick refuses a list with a missing or repeated id: one such row broke every search.
+  items = actions.items({ { id = "a", cmd = "new", ts = clock }, { cmd = "no id", ts = clock }, { id = "a", cmd = "old", ts = clock }, { id = "b", cmd = "b", ts = clock } })
+  check("actions: rows without an id or with a repeated one are left out of the picker",
+    #items == 2 and items[1].title == "new" and items[2].id == "b", #items)
+  check("actions: rex.ui.pick takes that list", pcall(rex.ui.pick, { title = "t", items = items }))
+
   -- Re-run, with the pane replaced by a table of calls.
   local real_call, wrote = rex.call, {}
   rex.call = function(method, p)
@@ -449,10 +478,14 @@ do
   local ctx = { session_id = "s", block_id = "b" }
   local entered = actions.rerun(ctx, { id = "x", cmd = "echo one", cwd = "/" }, { enter = true, confirm = true })
   local typed = actions.rerun(ctx, { id = "x", cmd = "echo one", cwd = "/" }, {})
+  local masked = actions.rerun(ctx, { id = "x", cmd = "export TOKEN=[REDACTED]", cwd = "/" }, { enter = true, confirm = true })
   rex.call = real_call
   check("actions: Enter clears the line (Ctrl-E Ctrl-U), types the command and presses Enter in one write",
     entered and entered.entered == true and wrote[1] == "\5\21echo one\r", wrote[1] and wrote[1]:gsub("%c", "?"))
   check("actions: typing without Enter sends the command alone", typed and typed.entered == false and wrote[2] == "echo one", wrote[2])
+
+  check("actions: a redacted command is typed but never entered",
+    masked and masked.entered == false and tostring(masked.enter_refused):find("redacted", 1, true) and wrote[3] == "export TOKEN=[REDACTED]", wrote[3])
 
   -- A store with nothing in it.
   actions.define(fresh("actions-empty"))

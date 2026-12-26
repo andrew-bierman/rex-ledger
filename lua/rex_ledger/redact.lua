@@ -113,10 +113,15 @@ local function redact_assignments(text)
       local _, name_end = text:find("^[%w_%.%-]*", e + 1)
       name_end = math.max(name_end or e, e)
       local _, sep_end = text:find("^[=:]%s*", name_end + 1)
+      -- name = value, as in ~/.aws/credentials, .ini and .toml files. The blank
+      -- after = keeps "token == x" out.
+      if not sep_end then _, sep_end = text:find("^[ \t]+=[ \t]+", name_end + 1) end
       local quoted_name = not sep_end
       -- \"name\": \"value\" is the same JSON typed inside a double-quoted
       -- shell string (curl -d "{\"password\": ...}").
       if quoted_name then _, sep_end = text:find("^\\?[\"']%s*[=:]%s*", name_end + 1) end
+      -- [ "$TOKEN" == x ] compares; the second = is no value.
+      if quoted_name and sep_end and text:sub(sep_end + 1, sep_end + 1) == "=" then sep_end = nil end
       local last = sep_end and word_end(text, sep_end + 1)
       if last then
         local first = sep_end + 1
@@ -231,12 +236,13 @@ local function redact_tool_flags(text)
       if text:sub(close, close) == q then close = close - 1 end
       return colon + 1, close
     end
-    local _, colon = text:find("^[^:%s\"']+:", at)
+    local _, colon = text:find("^[^:%s\"']*:", at) -- -u :TOKEN has no user name
     if not colon then return nil end
     return colon + 1, word_end(text, colon + 1)
   end
-  text = redact_tool(text, "curl", "%s%-[uU]", user_password)
+  text = redact_tool(text, "curl", "%s%-%a*[uU]", user_password) -- also -sSu
   text = redact_tool(text, "curl", "%s%-%-user", user_password)
+  text = redact_tool(text, "curl", "%s%-%-proxy%-user", user_password)
   return text
 end
 

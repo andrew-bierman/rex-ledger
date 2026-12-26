@@ -324,6 +324,14 @@ expect_snippet 'double quoted' "$S1" "$B1" $'caf\303\251 \342\234\223 double quo
 expect "$(snippets_of "$(id_of 'double quoted')")" '.anchored'
 pass "recorder: a command with quotes and backslashes gets an anchored snippet with its UTF-8 output"
 
+# Regression: the hook dropped the @ after a URL password and redact.lua kept it,
+# so the recorded command was never found in the pane.
+type_cmd_as() { rex send -s "$1" -b "$2" "$3"$'\r'; until_ok "record of: $4" recorded "$4"; }
+type_cmd_as "$S1" "$B1" 'echo https://u:hunter2@url-anchor' 'echo https://u:[REDACTED]@url-anchor'
+expect_snippet url-anchor "$S1" "$B1" 'https://u:[REDACTED]@url-anchor'
+expect "$(snippets_of "$(id_of url-anchor)")" '.anchored and (.text | contains("hunter2") | not)'
+pass "recorder: a command with a URL password gets an anchored, redacted snippet"
+
 # A pane closed while its command runs leaves no record and does not disturb the recorder.
 type_cmd "$S3" "$B7" 'echo before-the-close'
 rex send -s "$S3" -b "$B7" $'sleep 60; echo never-finished\r'

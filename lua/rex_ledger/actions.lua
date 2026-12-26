@@ -105,20 +105,30 @@ local function home_relative(path)
   return path
 end
 
+local function item(r)
+  local first_line = r.cmd:match("^[^\n]*")
+  local status = (r.exit or 0) == 0 and "ok" or ("exit " .. r.exit)
+  return {
+    id = r.id,
+    title = shorten(first_line, 160),
+    subtitle = home_relative(r.cwd or "") .. "  ·  " .. (r.host or "?") .. "  ·  " .. (r.actor or "?"),
+    detail = status .. "  ·  " .. duration(r.dur_ms or 0) .. "  ·  " .. ago(r.ts or 0),
+    icon = r.actor == "agent" and "gear" or "terminal",
+  }
+end
+
 -- items builds the rex.ui.pick list: one item per record, id = record id.
 -- Icons: "gear" for agent commands, "terminal" for the rest.
+-- rex.ui.pick refuses the whole list when one item has no id or repeats one, so
+-- such a row (a hand edit, a day file merged with its copy) is left out. The
+-- first of two rows with one id is the newest.
 function M.items(records)
-  local items = {}
+  local items, seen = {}, {}
   for _, r in ipairs(records) do
-    local first_line = r.cmd:match("^[^\n]*")
-    local status = (r.exit or 0) == 0 and "ok" or ("exit " .. r.exit)
-    items[#items + 1] = {
-      id = r.id,
-      title = shorten(first_line, 160),
-      subtitle = home_relative(r.cwd or "") .. "  ·  " .. (r.host or "?") .. "  ·  " .. (r.actor or "?"),
-      detail = status .. "  ·  " .. duration(r.dur_ms or 0) .. "  ·  " .. ago(r.ts or 0),
-      icon = r.actor == "agent" and "gear" or "terminal",
-    }
+    if r.id and not seen[r.id] then
+      seen[r.id] = true
+      items[#items + 1] = item(r)
+    end
   end
   return items
 end
@@ -167,6 +177,8 @@ local SHOW_MAX = 500
 -- or hide text in the dialog, so none is allowed.
 function M.enter_refusal(rec)
   if rec.trunc then return "the command was cut when recorded" end
+  -- TOKEN=[REDACTED] would run with that text as the token.
+  if rec.cmd:find("[REDACTED]", 1, true) then return "a secret in the command was redacted when it was recorded" end
   if rec.cmd:find("[%c]") then return "the command contains a control character (newline, CR, tab, ESC...)" end
   if #rec.cmd > SHOW_MAX then return "the command is longer than " .. SHOW_MAX .. " bytes, more than the confirmation shows" end
   return nil
@@ -203,7 +215,7 @@ end
 -- opts.enter it also presses Enter, but only after an explicit yes: either
 -- opts.confirm == true (a caller that already asked) or an on-screen confirm.
 -- It never presses Enter for commands the confirmation cannot show in full,
--- ones with control characters, ones cut when recorded, or when the pane is
+-- ones with control characters, ones cut or redacted when recorded, or when the pane is
 -- not waiting at a shell prompt (even with opts.force, which only allows
 -- typing). It refuses to type at all unless a shell is in front.
 function M.rerun(ctx, rec, opts)
@@ -409,13 +421,14 @@ function M.define(cfg)
       if skipped > 0 then
         rex.log("warn", "rex-ledger: skipped " .. skipped .. " unreadable ledger lines") -- docs: reference/lua rex.log
       end
-      if #records == 0 then return { message = "no matching ledger entries", skipped = skipped } end
+      local items = M.items(records)
+      if #items == 0 then return { message = "no matching ledger entries", skipped = skipped } end
       -- docs: customize/custom-ui "Asking for a Choice". Prompts work only
       -- inside an action's run function, which is where this is.
       local id, why = rex.ui.pick({
         title = skipped > 0 and ("Ledger (" .. skipped .. " unreadable lines skipped)") or "Ledger",
         placeholder = "Filter commands",
-        items = M.items(records),
+        items = items,
       })
       if id == nil then
         if why == "cancelled" then return end
@@ -429,7 +442,10 @@ function M.define(cfg)
       end
       local rec
       for _, r in ipairs(records) do
-        if r.id == id then rec = r end
+        if r.id == id then
+          rec = r
+          break -- the row the picker showed; see M.items
+        end
       end
       local res, err
       if choice == "paste" then
