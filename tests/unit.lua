@@ -416,7 +416,7 @@ do
   -- configurable up to 1e9).
   local real = rex.call
   local screen = string.rep("line of output\n", 100000) .. "$ cat big\nout\n$"
-  rex.call = function(method, p)
+  rex.call = function(method, _p)
     if method:find("format$") then return { content = screen, total = #screen } end
     return { data = "", eof = true }
   end
