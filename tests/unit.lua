@@ -606,5 +606,28 @@ do
 end
 -- END second audit.
 
+-- Third audit.
+do
+  -- mkdir must not claim a private directory when chmod 700 failed: the ledger
+  -- holds command lines.
+  local exec = rex.exec
+  rex.exec = function(argv, ...)
+    if argv[1] == "chmod" then return { ok = false, stderr = "simulated denied" } end
+    return exec(argv, ...)
+  end
+  local ok, err = store.mkdir(dir .. "/audit3-private", true)
+  rex.exec = exec
+  check("store: mkdir(private) fails when chmod fails", ok == nil and tostring(err):find("simulated denied", 1, true) ~= nil, err)
+
+  -- A list option with a non-string entry used to be accepted and then raised
+  -- (or failed every snippet) later, in the recorder.
+  for _, name in ipairs({ "ignore_dirs", "ignore_cmds", "redact_patterns" }) do
+    local fine, why = pcall(config.merge, { [name] = { 5 } })
+    check("config: " .. name .. " refuses a non-string entry", not fine and tostring(why):find(name, 1, true) ~= nil, why)
+  end
+  check("config: string lists are still accepted", pcall(config.merge, { ignore_dirs = { "/a" }, ignore_cmds = "x y" }))
+end
+-- END third audit.
+
 print(state.failures == 0 and "ALL PASSED" or (state.failures .. " FAILED"))
 if state.failures > 0 then rex.stop(1) end

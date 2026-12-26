@@ -195,6 +195,8 @@ function M.mkdir(path, private)
     -- mkdir -m only sets the last component and ignores an existing one.
     r, err = rex.exec({ "chmod", "700", path })
     if r == nil then return nil, err end
+    -- A directory that stays world-readable is not a private one.
+    if not r.ok then return nil, r.stderr end
   end
   return true
 end
