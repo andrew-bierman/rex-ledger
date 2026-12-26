@@ -350,22 +350,26 @@ function M.output(cfg, ctx, rec, opts)
     local file = store.view_path(cfg, rec.id)
     local f, ferr = io.open(file, "w")
     if not f then return nil, ferr end
-    f:write("$ " .. rec.cmd .. "\n" .. (result.warning and ("# " .. result.warning .. "\n") or "") .. snip.text .. "\n")
-    f:close()
+    local wrote, werr = f:write("$ " .. rec.cmd .. "\n" .. (result.warning and ("# " .. result.warning .. "\n") or "") .. snip.text .. "\n")
+    local closed, cerr = f:close() -- a full disk can show up only here
+    if not (wrote and closed) then
+      os.remove(file)
+      return nil, "cannot write " .. file .. ": " .. tostring(werr or cerr)
+    end
     rex.exec({ "chmod", "600", file })
     local command = {}
     for _, part in ipairs(cfg.pager) do command[#command + 1] = part end
     command[#command + 1] = file
     -- docs: reference/lua rex.session.<method> (new_window), rex.layout.block
     -- (terminal option `command`, `shell = "none"` runs it directly)
-    local w, werr = rex.session.new_window({
+    local w, nerr = rex.session.new_window({
       session_id = ctx.session_id,
       layout = rex.layout.block({
         flavor = "com.superlogical.terminal.shell",
         options = { command = command, shell = "none" },
       }),
     })
-    if w == nil then return nil, werr end
+    if w == nil then return nil, nerr end
     result.window_id = w.window_id
     result.file = file
   end

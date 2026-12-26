@@ -187,8 +187,10 @@ end
 
 -- each_flag(text, tool, flag, value_span): for every `tool` command, calls
 -- value_span(index after the flag) -> first, last for each match of `flag`.
--- With `once`, only the first value in a command is redacted.
-local function redact_tool(text, tool, flag, value_span, once)
+-- With `once`, only the first value in a command is redacted. When `unless`
+-- is given and returns true for the text between the tool and the flag, the
+-- command is left alone.
+local function redact_tool(text, tool, flag, value_span, once, unless)
   local low, spans, init = text:lower(), {}, 1
   while true do
     local _, e = low:find(tool, init, true)
@@ -200,7 +202,7 @@ local function redact_tool(text, tool, flag, value_span, once)
     local at = 1
     while true do
       local s, f = seg:find(flag, at)
-      if not s then break end
+      if not s or (unless and unless(seg:sub(1, s))) then break end
       local first, last = value_span(e + f + 1)
       if first and last and last >= first then
         spans[#spans + 1] = { first, last }
@@ -223,12 +225,16 @@ local function redact_tool_flags(text)
   text = redact_tool(text, "mysql", "%s%-p", word)
   text = redact_tool(text, "mariadb", "%s%-p", word)
   -- sshpass takes one password; a later -p belongs to the command it runs
-  -- (sshpass -p PASSWORD ssh -p 2222 host).
-  text = redact_tool(text, "sshpass", "%s%-p%s*", word, true)
+  -- (sshpass -p PASSWORD ssh -p 2222 host). With -e, -f or -d the password
+  -- comes from elsewhere, so every -p does. A quote before the flag can hold
+  -- anything (-P 'x -e'): then the value is redacted, to be safe.
+  text = redact_tool(text, "sshpass", "%s%-p%s*", word, true, function(before)
+    return before:find("%s%-[efd]") ~= nil and not before:find("[\"']")
+  end)
   -- docker login -u NAME -p PASSWORD; "login" must come first, so docker run -p
-  -- 80:80 stays as typed.
+  -- 80:80 stays as typed. "[^|;&]-" may match nothing: login -p PASSWORD.
   for _, engine in ipairs({ "docker", "podman", "buildah", "nerdctl" }) do
-    text = redact_tool(text, engine, "%s+login%s[^|;&]-%s%-p%s*", word, true)
+    text = redact_tool(text, engine, "%s+login[^|;&]-%s%-p%s*", word, true)
   end
   local function user_password(i)
     local _, at = text:find("^[%s=]*", i)
