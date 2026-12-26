@@ -44,7 +44,7 @@ Before Enter, the prompt line is cleared, so text already on it does not run. Th
 
 A command with several lines or tabs is pasted, and stays on the prompt until you press Enter. It is refused when the pane is not ready for a bracketed paste. Commands with any other control character (carriage return, ESC...) are never typed, not even with `force=true`.
 
-Enter is never pressed for commands over 500 bytes, commands with any control character (newline, tab, ESC...), cut commands, or when the shell is not waiting at its prompt. That last check uses bracketed paste mode, which Bash 5.1+, zsh and fish turn on while they read a command line; a shell with it switched off only gets the text typed. Nothing is typed unless the pane's foreground process is a shell (bash, zsh, fish, sh, dash, ksh or nu; the tests only check that a pane running another program is refused, so only bash was exercised); `force=true` overrides that for typing only. The result's `enter_refused` field says why Enter was withheld. The recorded directory is the one the command ended in, not where it started.
+Enter is never pressed for commands over 500 bytes, commands with any control character (newline, tab, ESC...), cut commands, commands holding a `[REDACTED]` secret, or when the shell is not waiting at its prompt. That last check uses bracketed paste mode, which Bash 5.1+, zsh and fish turn on while they read a command line; a shell with it switched off only gets the text typed. Nothing is typed unless the pane's foreground process is a shell (bash, zsh, fish, sh, dash, ksh or nu; the tests only check that a pane running another program is refused, so only bash was exercised); `force=true` overrides that for typing only. The result's `enter_refused` field says why Enter was withheld. The recorded directory is the one the command ended in, not where it started.
 
 ## Configuration
 
@@ -64,7 +64,7 @@ All options are optional. Each is set in `setup{}` in `init.lua`, in an environm
 | `redact_patterns` | both | `REX_LEDGER_REDACT_PATTERNS` | none | Extra Lua patterns for snippets (one per line in the variable). A first capture is kept. |
 | | env | `REX_LEDGER_REDACT_EXTRA` | none | Extra ERE patterns for command lines in the hook, one per line. An optional first group is kept. |
 | `ignore_cmds` | both | `REX_LEDGER_IGNORE_CMDS` | none | Command names never recorded (space-separated). |
-| `ignore_dirs` | both | `REX_LEDGER_IGNORE_DIRS` | none | Directories never recorded (colon-separated). |
+| `ignore_dirs` | both | `REX_LEDGER_IGNORE_DIRS` | none | Directories never recorded (colon-separated). The hook skips a command that starts or ends in one; the recorder only sees where it ended. |
 | `retention_days` | both | `REX_LEDGER_RETENTION_DAYS` | `365` | `ledger_prune` and recorder start delete command day files older than this. 0 keeps all. |
 | `snippet_retention_days` | both | `REX_LEDGER_SNIPPET_RETENTION_DAYS` | `30` | Same, for snippet files. |
 | `max_snippets_per_day` | both | `REX_LEDGER_MAX_SNIPPETS_PER_DAY` | `5000` | Most snippets the recorder writes per day. |

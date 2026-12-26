@@ -45,6 +45,8 @@ fi
 __RL_LOADED=1
 
 __RL_DIR=${REX_LEDGER_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/rex-ledger}
+# A quoted or exported "~/x" arrives unexpanded; it would become ./~/x below.
+case $__RL_DIR in '~' | '~/'*) __RL_DIR=$HOME${__RL_DIR#\~} ;; esac
 # A relative path would start another ledger in every directory the shell enters.
 case $__RL_DIR in /*) ;; *) __RL_DIR=$PWD/$__RL_DIR ;; esac
 __RL_MAXCMD=${REX_LEDGER_MAX_CMD:-2000}
@@ -202,13 +204,17 @@ __rl_auth='(Authorization:[[:blank:]]*)([^A-Za-z[:space:]"%$]|[A-Za-z]+([^]A-Za-
 # Quotes are put in here, not with the list: __rl_redact finds this pattern by
 # comparing strings, and zsh writes the list's quotes as \' (same for mysql).
 __rl_auth=${__rl_auth//\%/\'}
+# user:password@ in a URL. __rl_redact puts the @ back, as redact.lua does: with
+# different text the recorder cannot find the command line in the pane.
+__rl_url='(://[^/:@[:space:]]*:)[^/[:space:]]+@'
 __RL_REDACT_RES=(
   '((^|[^A-Za-z0-9])(ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|glpat-|sk-|xox[abprs]-|AKIA|eyJ))[A-Za-z0-9_.-]{12,}'
   '(Bearer[[:space:]]+)[A-Za-z0-9._~+/=-]{8,}'
   '(Authorization:?[[:space:]]*[A-Za-z]+[[:space:]]+)[^[:space:]"%]{8,}'
   "$__rl_auth"
-  '(://[^/:@[:space:]]*:)[^/[:space:]]+@'
+  "$__rl_url"
   '('"$__rl_name"'[=:][[:space:]]*)'"$__rl_word"
+  '('"$__rl_name"'[[:blank:]]+=[[:blank:]]+)'"$__rl_word"
   '('"$__rl_name"'\\?["%][[:space:]]*[=:][[:space:]]*\\["%])([^\\]|\\[^"%])+'
   '('"$__rl_name"'\\?["%][[:space:]]*[=:][[:space:]]*")(\\.|[^"\\])+'
   '('"$__rl_name"'\\?["%][[:space:]]*[=:][[:space:]]*%)[^%]+'
@@ -216,6 +222,7 @@ __RL_REDACT_RES=(
 )
 __RL_REDACT_RES=("${__RL_REDACT_RES[@]//\%/\'}")
 __RL_REDACT_AUTH=$__rl_auth
+__RL_REDACT_URL=$__rl_url
 # Flags of a named tool. A command can hold the flag more than once, and the
 # greedy "[^|;&]*" finds the last one first, so __rl_redact matches each of
 # these again until nothing is left: a redacted value is the byte \001 while
@@ -228,14 +235,14 @@ __RL_REDACT_AUTH=$__rl_auth
 __RL_REDACT_MYSQL='(((^|[[:space:]])|(^|[|;&(])[[:space:]]*(sudo[[:space:]]+)?[^[:space:]|;&()]*/)(mysql|mysqldump|mysqladmin|mariadb)[^|;&]*[[:space:]]-p)'"$__rl_word1"
 __RL_REDACT_MYSQL=${__RL_REDACT_MYSQL//\%/\'}
 __RL_REDACT_TOOLS=(
-  '(curl[^|;&]*[[:space:]](-u|--user)[[:space:]=]*"[^:"]*:)[^"'$'\001'']+[^"]*'
-  '(curl[^|;&]*[[:space:]](-u|--user)[[:space:]=]*%[^:%]*:)[^%'$'\001'']+[^%]*'
-  '(curl[^|;&]*[[:space:]](-u|--user)[[:space:]=]*[^:[:space:]"%]+:)'"$__rl_word1"
+  '(curl[^|;&]*[[:space:]](-[A-Za-z]*u|--(proxy-)?user)[[:space:]=]*"[^:"]*:)[^"'$'\001'']+[^"]*'
+  '(curl[^|;&]*[[:space:]](-[A-Za-z]*u|--(proxy-)?user)[[:space:]=]*%[^:%]*:)[^%'$'\001'']+[^%]*'
+  '(curl[^|;&]*[[:space:]](-[A-Za-z]*u|--(proxy-)?user)[[:space:]=]*[^:[:space:]"%]*:)'"$__rl_word1"
   "$__RL_REDACT_MYSQL"
   '(sshpass([[:space:]]+-(v|P[[:space:]]*("[^"]*"|%[^%]*%|[^[:space:]"%]+)))*[[:space:]]+-p[[:space:]]*)'"$__rl_word1"
 )
 __RL_REDACT_TOOLS=("${__RL_REDACT_TOOLS[@]//\%/\'}")
-unset __rl_quoted __rl_more __rl_word __rl_word1 __rl_name __rl_auth __rl_p
+unset __rl_quoted __rl_more __rl_word __rl_word1 __rl_name __rl_auth __rl_p __rl_url
 
 # __rl_redact STRING -> REPLY with secrets replaced by [REDACTED].
 __rl_redact() {
@@ -269,10 +276,14 @@ __rl_redact() {
       [ -n "$m" ] || break
       if [ "$re" = "$__RL_REDACT_AUTH" ] && [ $((${#m} - ${#keep})) -lt 8 ]; then
         out+=${s%%"$m"*}$m
+      elif [ "$re" = "$__RL_REDACT_URL" ]; then
+        out+=${s%%"$m"*}$keep"[REDACTED]@"
       else
         out+=${s%%"$m"*}$keep"[REDACTED]"
       fi
       s=${s#*"$m"}
+      # A pattern with ^ matches at the start only, not again at every rest.
+      case $re in '^'*) break ;; esac
     done
     s=$out$s
   done
@@ -301,10 +312,11 @@ __rl_redact() {
   REPLY=$s
 }
 
-# __rl_ignored CMD: succeeds when this command or the current directory is on
-# an opt-out list (REX_LEDGER_IGNORE_CMDS / REX_LEDGER_IGNORE_DIRS).
+# __rl_ignored CMD: succeeds when this command, the directory it started in or
+# the one it ended in is on an opt-out list (REX_LEDGER_IGNORE_CMDS /
+# REX_LEDGER_IGNORE_DIRS). The start counts: "deploy --key x; cd .." ran there.
 __rl_ignored() {
-  local w d IFS=$' \t\n'
+  local w d dir IFS=$' \t\n'
   [ "$__RL_SHELL" = zsh ] && setopt localoptions shwordsplit 2>/dev/null
   # Bash also globs the unquoted lists below: /data/[ab] became /data/a when
   # that existed, and was no longer ignored. (`local -` restores the option.)
@@ -317,18 +329,21 @@ __rl_ignored() {
   fi
   if [ -n "${REX_LEDGER_IGNORE_DIRS-}" ]; then
     IFS=:
-    for d in $REX_LEDGER_IGNORE_DIRS; do
-      d=${d/#\~/$HOME}
-      d=${d%/}
-      [ -n "$d" ] || continue
-      case $PWD in "$d" | "$d"/*) return 0 ;; esac
+    # The start first: its answer is still cached from the command before.
+    for dir in "${__rl_start_pwd:-$PWD}" "$PWD"; do
+      for d in $REX_LEDGER_IGNORE_DIRS; do
+        d=${d/#\~/$HOME}
+        d=${d%/}
+        [ -n "$d" ] || continue
+        case $dir in "$d" | "$d"/*) return 0 ;; esac
+      done
+      __rl_ignored_phys "$dir" && return 0
     done
-    __rl_ignored_phys && return 0
   fi
   return 1
 }
 
-# __rl_ignored_phys: succeeds when the current directory, with symlinks
+# __rl_ignored_phys DIR: succeeds when DIR, with symlinks
 # resolved, is in or below a REX_LEDGER_IGNORE_DIRS entry, also resolved. $PWD
 # keeps the path as typed, so a listed directory reached through a symlink (or
 # listed as one) did not match above. Resolving forks in bash (zsh has :A), so
@@ -336,12 +351,18 @@ __rl_ignored() {
 __rl_ign_key=
 __rl_ign_hit=
 __rl_ignored_phys() {
-  local d p q IFS=:
+  local dir=$1 d p q IFS=:
   [ "$__RL_SHELL" = zsh ] && setopt localoptions shwordsplit 2>/dev/null
-  if [ "${PWD}:${REX_LEDGER_IGNORE_DIRS}" != "$__rl_ign_key" ]; then
-    __rl_ign_key=${PWD}:${REX_LEDGER_IGNORE_DIRS}
+  if [ "${dir}:${REX_LEDGER_IGNORE_DIRS}" != "$__rl_ign_key" ]; then
+    __rl_ign_key=${dir}:${REX_LEDGER_IGNORE_DIRS}
     __rl_ign_hit=
-    if [ "$__RL_SHELL" = zsh ]; then p=${PWD:A}; else p=$(builtin pwd -P 2>/dev/null) || p=$PWD; fi
+    if [ "$__RL_SHELL" = zsh ]; then
+      p=${dir:A}
+    elif [ "$dir" = "$PWD" ]; then
+      p=$(builtin pwd -P 2>/dev/null) || p=$dir
+    else
+      p=$(builtin cd -- "$dir" 2>/dev/null && builtin pwd -P) || p=$dir
+    fi
     for d in $REX_LEDGER_IGNORE_DIRS; do
       d=${d/#\~/$HOME}
       case $d in /*) ;; *) continue ;; esac
@@ -357,6 +378,9 @@ __rl_ignored_phys() {
   fi
   [ -n "$__rl_ign_hit" ]
 }
+
+# The day file this shell knows to end in a newline (see __rl_record).
+__rl_tail_ok=
 
 # __rl_record EXIT: append the finished command to today's file.
 __rl_record() {
@@ -418,11 +442,20 @@ __rl_record() {
   # Each redirection sits in a group: a failure to open the file is reported
   # before a 2>/dev/null on the same command would apply.
   [ -e "$file" ] || (umask 077; { : >>"$file"; } 2>/dev/null)
+  # A write cut short (full disk, power loss) or a hand edit leaves a last line
+  # without its newline, and appending to that loses this record too. Looking
+  # forks, so only do it before the first write to a file and after a failed
+  # one. tr: a crash can leave NUL bytes, which $( ) would drop.
+  if [ "$file" != "$__rl_tail_ok" ] && [ -s "$file" ] &&
+    [ -n "$(command tail -c 1 "$file" 2>/dev/null | command tr '\0' x)" ]; then
+    line=$'\n'$line
+  fi
+  __rl_tail_ok=$file
   if [[ ${OSTYPE-} = darwin* ]]; then
     # Bash on macOS can split a 4 KB printf into multiple writes.
-    { printf '%s\n' "$line" | /usr/bin/perl -e 'local $/; my $line = <STDIN>; my $n = syswrite(STDOUT, $line); exit(!defined($n) || $n != length($line));' >>"$file"; } 2>/dev/null
+    { printf '%s\n' "$line" | /usr/bin/perl -e 'local $/; my $line = <STDIN>; my $n = syswrite(STDOUT, $line); exit(!defined($n) || $n != length($line));' >>"$file"; } 2>/dev/null || __rl_tail_ok=
   else
-    { printf '%s\n' "$line" >>"$file"; } 2>/dev/null
+    { printf '%s\n' "$line" >>"$file"; } 2>/dev/null || __rl_tail_ok=
   fi
 }
 
@@ -454,6 +487,7 @@ __rl_osc7() {
 __rl_have=
 __rl_cmd=
 __rl_start=0
+__rl_start_pwd=
 __rl_first_prompt=1
 __rl_prompt_pwd=$PWD
 __rl_use_bash_preexec=
@@ -461,8 +495,12 @@ __rl_use_bash_preexec=
 # the rc file runs after this hook are not recorded.
 __rl_in_prompt=1
 
+# The prompt functions hand on $?, but under set -e a non-zero return ends the
+# shell: "false && true" at the prompt, harmless by itself, closed the pane.
 __rl_precmd() {
   local rc=$? REPLY # the user's own value must survive
+  local ret=$rc
+  case $- in *e*) ret=0 ;; esac
   __rl_in_prompt=1
   # See __rl_preexec_bp. The fork is only paid by shells that set HISTIGNORE.
   if [ -n "$__rl_use_bash_preexec" ] && [ -n "${HISTIGNORE-}" ]; then
@@ -474,18 +512,19 @@ __rl_precmd() {
     # Append eligible records before notifying Rex.
     # 2>/dev/null: when the user's LC_ALL names a locale this machine lacks,
     # bash warns each time a function's `local LC_ALL=C` is undone.
-    __rl_record "$rc" 2>/dev/null
+    # `|| :`: a full disk must not end a shell that runs with set -e.
+    __rl_record "$rc" 2>/dev/null || :
   elif [ -z "$__rl_first_prompt" ]; then
     # bash-preexec can skip Ledger's callback when history is empty.
     # A changed directory still needs reporting, even without a command row.
     if [ -z "$__rl_use_bash_preexec" ] || [ "$PWD" = "$__rl_prompt_pwd" ]; then
-      return "$rc"
+      return "$ret"
     fi
   fi
   __rl_first_prompt=
   __rl_prompt_pwd=$PWD
-  __rl_osc7 2>/dev/null
-  return "$rc"
+  __rl_osc7 2>/dev/null || :
+  return "$ret"
 }
 
 if [ "$__RL_SHELL" = zsh ]; then
@@ -496,6 +535,7 @@ if [ "$__RL_SHELL" = zsh ]; then
     __rl_have=1
     __rl_now
     __rl_start=$REPLY
+    __rl_start_pwd=$PWD
     __rl_cmd=$1
     # Lines hidden from history (HIST_IGNORE_SPACE) are not recorded.
     if [[ -o histignorespace && $1 == [[:space:]]* && ${REX_LEDGER_HIDDEN-0} != 1 ]]; then
@@ -513,6 +553,7 @@ elif [ -n "${bash_preexec_imported-}${__bp_imported-}" ]; then
     __rl_have=1
     __rl_now
     __rl_start=$REPLY
+    __rl_start_pwd=$PWD
     __rl_cmd=$1
     # bash-preexec strips "ignorespace" from HISTCONTROL (its
     # __bp_adjust_histcontrol), so a line typed with a leading space IS in
@@ -572,6 +613,7 @@ else
     __rl_have=1
     __rl_now
     __rl_start=$REPLY
+    __rl_start_pwd=$PWD
     # HISTCMD is the history number of the line being run. At the prompt it is
     # N (what the next line will get, saved by __rl_prompt_end). A line that
     # was added to history keeps N while it runs; a line that was not added
@@ -597,6 +639,7 @@ else
     # Where HISTCMD stands at the prompt, after PROMPT_COMMAND (history -a/-n)
     # has run. Compared with HISTCMD when the next command starts.
     __rl_last_histcmd=$HISTCMD
+    case $- in *e*) return 0 ;; esac # see __rl_precmd
     return "$rc"
   }
   # The last line puts back $_, which the user's command may read.

@@ -99,6 +99,14 @@ local MINIMUM = { days = 1, limit = 1, snippet_bytes = 1,
   -- The same floor their env vars have (env_number above).
   retention_days = 0, snippet_retention_days = 0, max_snippets_per_day = 0 }
 
+-- Nothing expands a "~/x" given in setup{} or a quoted env var, and as it is it
+-- names a directory called "~" where Rex was started.
+local function expand_home(path)
+  local home = os.getenv("HOME")
+  if home and (path == "~" or path:sub(1, 2) == "~/") then return home .. path:sub(2) end
+  return path
+end
+
 -- merge returns defaults() with the keys of `opts` laid over them. Raises on
 -- unknown options and on values of the wrong type.
 function M.merge(opts)
@@ -127,6 +135,7 @@ function M.merge(opts)
     end
     cfg[k] = v
   end
+  cfg.dir, cfg.view_dir = expand_home(cfg.dir), expand_home(cfg.view_dir)
   return cfg
 end
 

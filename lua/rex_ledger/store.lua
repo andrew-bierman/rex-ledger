@@ -405,12 +405,24 @@ function M.forget(cfg, match, opts)
   return res, ids
 end
 
+-- torn: the file's last line has no newline (a write cut short by a full disk
+-- or a crash, or a hand edit). A record appended to it would be lost with it.
+local function torn(path)
+  local f = io.open(path, "r")
+  if not f then return false end
+  local last = f:seek("end", -1) and f:read(1) -- seek fails on an empty file
+  f:close()
+  return last ~= nil and last ~= false and last ~= "\n"
+end
+
 -- append writes one record as one line, in one write call.
 function M.append(cfg, kind, day, record)
   -- docs: reference/lua rex.json.encode
   local line, eerr = rex.json.encode(record)
   if not line then return nil, eerr end
-  local f, err = io.open(M.path(cfg, kind, day), "a")
+  local path = M.path(cfg, kind, day)
+  if torn(path) then line = "\n" .. line end
+  local f, err = io.open(path, "a")
   if not f then return nil, err end
   local wrote, werr = f:write(line .. "\n")
   local closed, cerr = f:close()

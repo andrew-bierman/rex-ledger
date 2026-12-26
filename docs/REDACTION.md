@@ -9,7 +9,7 @@ Treat the data directory like your shell history.
 | Shape | Command lines | Snippets | Exercised by a test |
 | --- | --- | --- | --- |
 | `NAME=value` where the name mentions secret, token, password, passwd, api key, private key, access key, credential or `_key` | yes | yes | `SECRET_TOKEN=` in `tests/hook.sh` |
-| `NAME: value` with the same names | yes | yes | yes |
+| `NAME: value` and `NAME = value` with the same names | yes | yes | yes |
 | `--password x`, `--token x`, `--api-key=x` style flags | yes | yes | `--password`, `--api-key` |
 | `Authorization:` headers and `Bearer` tokens | yes | yes | yes |
 | Prefixes `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `sk-`, `AKIA` | yes | yes | `ghp_`, `sk-`, `AKIA` |
@@ -17,7 +17,7 @@ Treat the data directory like your shell history.
 | `user:password@` in URLs | yes | yes | yes |
 | `mysql -pPASSWORD` (also mysqldump, mysqladmin, mariadb) | yes | yes | yes |
 | `sshpass -p PASSWORD` | yes | yes | snippets only |
-| `curl -u user:pass`, `--user` | yes | yes | yes |
+| `curl -u user:pass` (also `-u :pass`, `-sSu`), `--user`, `--proxy-user` | yes | yes | yes |
 | Private key blocks, also with one end cut off | no | yes | yes |
 | JSON `"password": "..."` | no | yes | yes |
 

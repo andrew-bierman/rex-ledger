@@ -167,6 +167,12 @@ sshpass -P assphrase -p LEAK ssh h
 curl -u a:LEAK -U b:OTHERLEAK h
 curl -u a:LEAK --user "b:other LEAK" h
 mysql -pLEAK db -e "x" -pLEAK2
+curl -u :LEAK http://h
+curl -sSu user:LEAK http://h
+curl -fsSLu 'user:one LEAK' http://h
+curl --proxy-user u:LEAK http://h
+aws_secret_access_key = LEAK/abc
+password = "one LEAK"
 /usr/bin/mysql -pLEAK db
 ./mysql -pLEAK db
 sudo /usr/bin/mysqldump -pLEAK db
@@ -193,6 +199,9 @@ curl -H "Authorization: abc1" h
 curl --user-agent "Mozilla: 5" h
 git commit -m "fix token handling"
 mysql -u root -P3306 db
+if [ "$TOKEN" == "x" ]; then
+token == null
+curl -sSu user http://h
 PLAIN
 C=$(redact_lines "$BASE/plain2")
 check "commands without a secret come back unchanged" '[ "$C" = "$(cat "$BASE/plain2")" ]' "$(diff <(echo "$C") "$BASE/plain2")"
@@ -204,6 +213,9 @@ curl -d '{"password": "one LEAK"}' h
 curl -u a:LEAK -U b:OTHER h
 mysql -pLEAK db -e "x" -pLEAK2 -P3306
 curl -u a:LEAK h; curl -u 'b:LEAK2' h
+git clone https://u:LEAK@host/r && git push https://v:LEAK@host/r
+curl -uubuntu:LEAK -o out h
+token = LEAK # kept
 tool --db_password 'one LEAK' x
 EXACT
 cat >"$BASE/exact.want" <<'EXACT'
@@ -214,11 +226,32 @@ curl -d '{"password": "[REDACTED]"}' h
 curl -u a:[REDACTED] -U b:[REDACTED] h
 mysql -p[REDACTED] db -e "x" -p[REDACTED] -P3306
 curl -u a:[REDACTED] h; curl -u 'b:[REDACTED]' h
+git clone https://u:[REDACTED]@host/r && git push https://v:[REDACTED]@host/r
+curl -uubuntu:[REDACTED] -o out h
+token = [REDACTED] # kept
 tool --db_password [REDACTED] x
 EXACT
 C=$(redact_lines "$BASE/exact")
 check "repeated flags, sshpass -P, JSON and ssh's own -p: only the secrets are replaced" \
   '[ "$C" = "$(cat "$BASE/exact.want")" ]' "$(diff <(echo "$C") "$BASE/exact.want")"
+C=$(REX_LEDGER_REDACT_EXTRA='^x' redact_lines <(echo xxxyz))
+check "REX_LEDGER_REDACT_EXTRA: ^ matches at the start only" '[ "$C" = "[REDACTED]xxyz" ]' "$C"
+# The recorder looks for the recorded command in pane text that redact.lua
+# redacted: where the two differ, the snippet is not anchored.
+if command -v luajit >/dev/null 2>&1; then
+  # Not plain2: redact.lua cannot see where a command starts in a pane, so it
+  # redacts more there on purpose ("find /var/lib/mysql -print").
+  cat "$BASE/shapes" "$BASE/plain" "$BASE/exact" >"$BASE/both"
+  C=$(luajit - "$ROOT" "$BASE/both" <<'LUA'
+package.path = arg[1] .. "/lua/?.lua;" .. package.path
+local redact = require("rex_ledger.redact").redact
+for line in io.lines(arg[2]) do print(redact(line)) end
+LUA
+  )
+  check "redact.lua gives the same text as the hook" '[ "$C" = "$(redact_lines "$BASE/both")" ]' "$(diff <(echo "$C") <(redact_lines "$BASE/both"))"
+else
+  echo "skip  redact.lua against the hook (no luajit)"
+fi
 printf 'echo %s\n' "$(printf 'QUJD%.0s' $(seq 1 4000))" >"$BASE/long"
 t0=${EPOCHREALTIME/[.,]/}; redact_lines "$BASE/long" >/dev/null; t1=${EPOCHREALTIME/[.,]/}
 check "a 16 KB token is redacted in under 2 s" '[ $((t1 - t0)) -lt 2000000 ]' "$((t1 - t0)) us"
@@ -250,6 +283,14 @@ check "set -e with an empty store: the shell survives and records" '[ "$C" = "$(
 : >"$BASE/errexit-file"
 printf '%s\n' 'echo survived-e' 'exit' | run_shell errexit2 "set -e; export REX_LEDGER_DIR=$BASE/errexit-file/data"
 check "set -e with a store that cannot be created: the shell survives" 'grep -q "^survived-e" "$BASE/errexit2/out"' "$(cat "$BASE/errexit2/out")"
+printf '%s\n' 'false && true' 'echo "after-list rc=$?"' 'exit' | run_shell errexit3 'set -e; PROMPT_COMMAND=:'
+check "set -e: a failed && list at the prompt does not end the shell" 'grep -q "^after-list" "$BASE/errexit3/out"' "$(cat "$BASE/errexit3/out")"
+if [ -c /dev/full ]; then
+  mkdir -p "$BASE/errexit4/data/commands"
+  ln -s /dev/full "$BASE/errexit4/data/commands/$(date +%Y-%m-%d).jsonl"
+  printf '%s\n' 'echo e1' 'echo survived-full' 'exit' | run_shell errexit4 'set -e'
+  check "set -e with a full disk: the shell survives" 'grep -q "^survived-full" "$BASE/errexit4/out"' "$(cat "$BASE/errexit4/out")"
+fi
 printf '%s\n' 'echo ft1' 'ft_fn' 'echo ft2' 'exit' | run_shell functrace 'set -o functrace; ft_fn() { echo in-f; echo in-f2; }'
 C=$(cmds_of "$BASE/functrace/data")
 check "set -o functrace: each command is recorded once" '[ "$C" = "$(printf "%s\n" "echo ft1" ft_fn "echo ft2")" ]' "$C"
@@ -336,12 +377,27 @@ printf '%s\n' "cd '$BASE/ignreal/in'" 'echo at-target' "cd '$BASE/ignother'" 'ec
   run_shell ignsym2 "export REX_LEDGER_IGNORE_DIRS='$BASE/ignlink'"
 C=$(cmds_of "$BASE/ignsym2/data")
 check "an ignored symlink's target directory is not recorded" '[[ $C != *at-target* && $C == *ign-kept* ]]' "$C"
+printf '%s\n' "cd '$BASE/ignreal/in'" "echo left-behind; cd '$BASE/ignother'" 'echo ign-kept' "cd '$BASE/ignlink/in'" "echo left-link; cd '$BASE/ignother'" 'exit' |
+  run_shell ignleave "export REX_LEDGER_IGNORE_DIRS='$BASE/ignreal'"
+C=$(cmds_of "$BASE/ignleave/data")
+check "a command that starts in an ignored directory and leaves it is not recorded" '[ "$C" = "echo ign-kept" ]' "$C"
 
 echo "== store location, modes and settings"
 mkdir -p "$BASE/rel-cwd/sub"
 (cd "$BASE/rel-cwd" && printf '%s\n' 'echo rel1' 'cd sub' 'echo rel2' 'exit' | run_shell rel 'export REX_LEDGER_DIR=reldata')
 C=$(cmds_of "$BASE/rel-cwd/reldata")
 check "a relative REX_LEDGER_DIR stays where the shell started" '[[ $C == *rel1*rel2* ]] && [ ! -e "$BASE/rel-cwd/sub/reldata" ]' "$C"
+(mkdir -p "$BASE/tilde-cwd" && cd "$BASE/tilde-cwd" && printf '%s\n' 'echo tilde1' 'exit' | run_shell tilde "HOME='$BASE/tilde-home'; export REX_LEDGER_DIR='~/data'")
+check "a quoted ~ in REX_LEDGER_DIR is the home directory" '[ "$(cmds_of "$BASE/tilde-home/data")" = "echo tilde1" ] && [ ! -e "$BASE/tilde-cwd/~" ]'
+for tail in '{"v":1,"cmd":"to' '\0\0\0'; do
+  rm -rf "$BASE/torn"
+  mkdir -p "$BASE/torn/data/commands"
+  # shellcheck disable=SC2059 # the \0 is meant to be interpreted
+  printf "$tail" >"$BASE/torn/data/commands/$(date +%Y-%m-%d).jsonl"
+  printf '%s\n' 'echo torn1' 'echo torn2' 'exit' | run_shell torn ''
+  read -r n bad _ <<<"$(validate_dir "$BASE/torn/data")"
+  check "a cut-short last line ($tail) does not take the next record with it" '[ "$n" = 3 ] && [ "$bad" = 1 ]' "n=$n bad=$bad"
+done
 mkdir -p "$BASE/symreal"
 ln -s "$BASE/symreal" "$BASE/symlink"
 printf '%s\n' 'echo sym1' 'exit' | run_shell symstore "umask 022; export REX_LEDGER_DIR=$BASE/symlink/deep/data"
@@ -572,6 +628,15 @@ PY'
     run_zsh zsh-ignsym2 "export REX_LEDGER_IGNORE_DIRS='$BASE/ignlink'"
   C=$(cmds_of "$BASE/zsh-ignsym2/data")
   check "zsh: an ignored symlink's target directory is not recorded" '[[ $C != *at-target* && $C == *ign-kept* ]]' "$C"
+  printf '%s\n' "cd '$BASE/ignreal/in'" "echo left-behind; cd '$BASE/ignother'" 'echo ign-kept' 'exit' |
+    run_zsh zsh-ignleave "export REX_LEDGER_IGNORE_DIRS='$BASE/ignlink'"
+  C=$(cmds_of "$BASE/zsh-ignleave/data")
+  check "zsh: a command that starts in an ignored directory and leaves it is not recorded" '[ "$C" = "echo ign-kept" ]' "$C"
+  mkdir -p "$BASE/zsh-torn/data/commands"
+  printf '{"to' >"$BASE/zsh-torn/data/commands/$(date +%Y-%m-%d).jsonl"
+  printf '%s\n' 'echo torn1' 'echo torn2' 'exit' | run_zsh zsh-torn ''
+  read -r n bad _ <<<"$(validate_dir "$BASE/zsh-torn/data")"
+  check "zsh: a cut-short last line does not take the next record with it" '[ "$n" = 3 ] && [ "$bad" = 1 ]' "n=$n bad=$bad"
   mkdir -p "$BASE/zsh-rel-cwd/sub"
   (cd "$BASE/zsh-rel-cwd" && printf '%s\n' 'echo rel1' 'cd sub' 'echo rel2' 'exit' | run_zsh zsh-rel 'export REX_LEDGER_DIR=reldata')
   C=$(cmds_of "$BASE/zsh-rel-cwd/reldata")
