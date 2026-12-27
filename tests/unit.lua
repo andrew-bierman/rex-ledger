@@ -766,20 +766,48 @@ end
     local path = store.path(fcfg, "commands", today)
     write(path, row("keep", "echo keep") .. row("gone", "echo gone"))
     local opened, open, exec = {}, io.open, rex.exec
-    io.open = function(p, m)
+    rawset(io, "open", function(p, m)
       local f, e = open(p, m)
       if f and p:sub(-4) == ".tmp" then opened[#opened + 1] = f end
       return f, e
-    end
+    end)
     rex.exec = function(argv)
       if argv[1] == "chmod" then return { ok = false, stderr = "denied" } end
       return exec(argv)
     end
     local fok, ferr = pcall(store.forget, fcfg, function(r) return r.id == "gone" end)
-    io.open, rex.exec = open, exec
+    rawset(io, "open", open)
+    rex.exec = exec
     check("forget: a failed rewrite raises", not fok and tostring(ferr):find("denied", 1, true), ferr)
     check("forget: a failed rewrite closes its tmp file", #opened == 1 and io.type(opened[1]) == "closed file")
     check("forget: a failed rewrite leaves the original and no tmp", read(path) == row("keep", "echo keep") .. row("gone", "echo gone") and read(path .. ".tmp") == nil)
+  end
+-- Sixth audit: runtime audit of rewrite_without.
+  -- read_from returns "" plus a nil/err second value. Passed straight to
+  -- out:write it raised "bad argument #2" (file deleted mid-rewrite) after
+  -- leaving the tmp file and its handle open, and wrote an error message into
+  -- the ledger when the file turned unreadable.
+  do
+    local fcfg = fresh("audit6-vanish")
+    local path = store.path(fcfg, "commands", today)
+    write(path, row("keep", "echo keep") .. row("gone", "echo gone"))
+    local opened, open = {}, io.open
+    rawset(io, "open", function(p, m)
+      local f, e = open(p, m)
+      if f and p:sub(-4) == ".tmp" then opened[#opened + 1] = f end
+      return f, e
+    end)
+    -- The day file is removed (prune, ledger_forget all) while forget scans it.
+    local fok, ferr = pcall(store.forget, fcfg, function(r)
+      os.remove(path)
+      return r.id == "gone"
+    end)
+    rawset(io, "open", open)
+    check("forget: a day file deleted mid-rewrite does not raise", fok, ferr)
+    check("forget: ...and leaves no tmp file", read(path .. ".tmp") == nil)
+    check("forget: ...and closes its tmp handle", #opened == 0 or io.type(opened[1]) == "closed file")
+    local after = read(path)
+    check("forget: ...and writes nothing but ledger rows", after == nil or after == row("keep", "echo keep"), after)
   end
 -- END fifth audit.
 
