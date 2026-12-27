@@ -383,7 +383,12 @@ local function rewrite_without(path, drop, dry)
   step(out:write(table.concat(keep)))
   -- Rows that shells appended since the read. One written between this read and
   -- the rename is still lost; closing that gap needs a lock the hook takes too.
-  step(out:write(read_from(path, complete)))
+  -- Only the text: read_from's second value (nil, or an error) is no data.
+  -- Passed on, nil raised out of write with the tmp file and its handle left,
+  -- and an error message would have been written into the ledger.
+  local appended, aerr = read_from(path, complete)
+  step(aerr == nil, aerr)
+  step(out:write(appended))
   step(out:close())
   step(os.rename(tmp, path))
   return dropped
