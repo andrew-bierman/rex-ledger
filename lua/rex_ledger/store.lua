@@ -368,12 +368,16 @@ local function rewrite_without(path, drop, dry)
   end
   if dropped == 0 or dry then return dropped end
   local tmp = path .. ".tmp"
+  local out
   local function step(ok, err)
     if ok then return ok end
+    -- A handle left open until the garbage collector runs stays open for as long
+    -- as the long-lived recorder or Rex process does not collect it.
+    if out and io.type(out) == "file" then out:close() end -- not after its own failed close
     os.remove(tmp)
     error("rex-ledger: cannot rewrite " .. path .. ", left as it was: " .. tostring(err), 0)
   end
-  local out = step(io.open(tmp, "w"))
+  out = step(io.open(tmp, "w"))
   local mode, merr = rex.exec({ "chmod", "600", tmp })
   step(mode and mode.ok, merr or (mode and mode.stderr))
   step(out:write(table.concat(keep)))

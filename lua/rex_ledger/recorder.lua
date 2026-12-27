@@ -16,6 +16,8 @@ local M = {}
 
 local MAX_DONE = 5000 -- remembered command ids (a ring: oldest forgotten first)
 local MAX_QUEUE = 50 -- unsnippeted commands remembered per block
+local MAX_BLOCKS = 200 -- blocks with a queue at once; a closed pane never drains its own
+M.MAX_BLOCKS = MAX_BLOCKS
 
 -- Data directories this process already records, so a second run() is a no-op.
 local running = {}
@@ -62,7 +64,9 @@ function M.ignored(cfg, rec)
   end
   local cwd = rec.cwd or ""
   for _, d in ipairs(cfg.ignore_dirs or {}) do
-    d = d:gsub("^~", os.getenv("HOME") or "~"):gsub("/+$", "")
+    -- A function result is used as is; a string replacement would read a "%"
+    -- in $HOME as an escape and raise for every snippet.
+    d = d:gsub("^~", function() return os.getenv("HOME") or "~" end):gsub("/+$", "")
     if d ~= "" and (cwd == d or cwd:sub(1, #d + 1) == d .. "/") then return true end
   end
   return false
@@ -128,6 +132,7 @@ function M.run(cfg)
   running[cfg.dir] = true
   local poller = store.poller(cfg)
   local pending = {} -- block id -> queue (array) of command records not yet snippeted
+  local npending, pending_seq = 0, 0 -- queues in `pending`; creation counter
   local done = ring(MAX_DONE) -- command id -> true
   local counts = {} -- day -> snippets written by this process (seeded from the file)
 
@@ -196,8 +201,21 @@ function M.run(cfg)
       if rec.block and type(rec.cmd) == "string" and not done.has(rec.id) then
         local q = pending[rec.block]
         if not q then
-          q = {}
+          pending_seq = pending_seq + 1
+          q = { seq = pending_seq }
           pending[rec.block] = q
+          npending = npending + 1
+          -- A queue is emptied by its own block's next prompt event. A pane that
+          -- closed first never sends one, so its queue would stay for the life
+          -- of the process: forget the oldest queues past the limit.
+          while npending > MAX_BLOCKS do
+            local oldest
+            for b, other in pairs(pending) do
+              if not oldest or other.seq < pending[oldest].seq then oldest = b end
+            end
+            pending[oldest] = nil
+            npending = npending - 1
+          end
         end
         q[#q + 1] = rec
         if #q > MAX_QUEUE then table.remove(q, 1) end
@@ -206,6 +224,7 @@ function M.run(cfg)
     local q = pending[ctx.block_id]
     if not q or #q == 0 then return end
     pending[ctx.block_id] = nil
+    npending = npending - 1
     -- One prompt, possibly several finished commands (a prompt returned late,
     -- or events were coalesced). Every one gets a snippet; all but the newest
     -- are marked late, because the pane now shows the newest one's output too.
