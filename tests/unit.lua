@@ -709,5 +709,107 @@ do
 end
 -- END fourth audit.
 
+-- BEGIN fifth audit (runtime): regression checks.
+do
+  local recorder = require("rex_ledger.recorder")
+
+  -- A "%" in $HOME is not a gsub escape: ignored() raised for every snippet.
+  local getenv = os.getenv
+  local fake_os = setmetatable({ getenv = function(name) if name == "HOME" then return "/home/50%off" end return getenv(name) end }, { __index = os })
+  local real_os = os
+  _G["os"] = fake_os
+  local ok, hit = pcall(recorder.ignored, { ignore_dirs = { "~/secret" } }, { cmd = "ls", cwd = "/home/50%off/secret/x" })
+  local ok2, miss = pcall(recorder.ignored, { ignore_dirs = { "~/secret" } }, { cmd = "ls", cwd = "/home/50%off/other" })
+  _G["os"] = real_os
+  check("recorder: a % in $HOME does not break ignore_dirs", ok and hit == true and ok2 and miss == false, tostring(hit) .. " " .. tostring(miss))
+
+  -- The queue of a block whose pane closed before its own prompt event was
+  -- never emptied. Only MAX_BLOCKS queues are kept, the newest ones.
+  local cfg = fresh("audit5-pending")
+  local on, handler = rex.on, nil
+  local call, log = rex.call, rex.log
+  rex.on = function(_, fn) handler = fn end
+  rex.log = function() end
+  local formats = 0
+  rex.call = function(method)
+    if method:find("format", 1, true) then
+      formats = formats + 1
+      return { content = "$ echo hi\nhi\n$" }
+    end
+    return nil, "unexpected " .. method
+  end
+  local started, serr = pcall(recorder.run, cfg)
+  check("recorder: run registers a handler", started and handler ~= nil, serr)
+  if handler then
+    local total = recorder.MAX_BLOCKS + 25
+    local rows = {}
+    for i = 1, total do
+      rows[#rows + 1] = rex.json.encode({ v = 1, kind = "command", id = "h." .. i, ts = clock + i, dur_ms = 0, exit = 0, cmd = "echo hi", cwd = "/", block = "closed" .. i })
+    end
+    write(store.path(cfg, "commands", today), table.concat(rows, "\n") .. "\n", "a")
+    handler({ block_id = "live", session_id = "s" }) -- polls every row; none is for "live"
+    check("recorder: no snippet for a block that has not sent its event", formats == 0, formats)
+    handler({ block_id = "closed1", session_id = "s" })
+    check("recorder: the oldest queue was dropped, not kept for ever", formats == 0, formats)
+    handler({ block_id = "closed" .. total, session_id = "s" })
+    check("recorder: the newest queue is kept", formats == 1, formats)
+    handler({ block_id = "closed" .. (total - recorder.MAX_BLOCKS + 1), session_id = "s" })
+    check("recorder: the last of MAX_BLOCKS queues is kept", formats == 2, formats)
+    handler({ block_id = "closed" .. (total - recorder.MAX_BLOCKS), session_id = "s" })
+    check("recorder: the one just past the limit is dropped", formats == 2, formats)
+  end
+  rex.on, rex.call, rex.log = on, call, log
+end
+  -- rewrite_without left its tmp file open when a step after io.open failed.
+  do
+    local fcfg = fresh("audit5-leak")
+    local path = store.path(fcfg, "commands", today)
+    write(path, row("keep", "echo keep") .. row("gone", "echo gone"))
+    local opened, open, exec = {}, io.open, rex.exec
+    rawset(io, "open", function(p, m)
+      local f, e = open(p, m)
+      if f and p:sub(-4) == ".tmp" then opened[#opened + 1] = f end
+      return f, e
+    end)
+    rex.exec = function(argv)
+      if argv[1] == "chmod" then return { ok = false, stderr = "denied" } end
+      return exec(argv)
+    end
+    local fok, ferr = pcall(store.forget, fcfg, function(r) return r.id == "gone" end)
+    rawset(io, "open", open)
+    rex.exec = exec
+    check("forget: a failed rewrite raises", not fok and tostring(ferr):find("denied", 1, true), ferr)
+    check("forget: a failed rewrite closes its tmp file", #opened == 1 and io.type(opened[1]) == "closed file")
+    check("forget: a failed rewrite leaves the original and no tmp", read(path) == row("keep", "echo keep") .. row("gone", "echo gone") and read(path .. ".tmp") == nil)
+  end
+-- Sixth audit: runtime audit of rewrite_without.
+  -- read_from returns "" plus a nil/err second value. Passed straight to
+  -- out:write it raised "bad argument #2" (file deleted mid-rewrite) after
+  -- leaving the tmp file and its handle open, and wrote an error message into
+  -- the ledger when the file turned unreadable.
+  do
+    local fcfg = fresh("audit6-vanish")
+    local path = store.path(fcfg, "commands", today)
+    write(path, row("keep", "echo keep") .. row("gone", "echo gone"))
+    local opened, open = {}, io.open
+    rawset(io, "open", function(p, m)
+      local f, e = open(p, m)
+      if f and p:sub(-4) == ".tmp" then opened[#opened + 1] = f end
+      return f, e
+    end)
+    -- The day file is removed (prune, ledger_forget all) while forget scans it.
+    local fok, ferr = pcall(store.forget, fcfg, function(r)
+      os.remove(path)
+      return r.id == "gone"
+    end)
+    rawset(io, "open", open)
+    check("forget: a day file deleted mid-rewrite does not raise", fok, ferr)
+    check("forget: ...and leaves no tmp file", read(path .. ".tmp") == nil)
+    check("forget: ...and closes its tmp handle", #opened == 0 or io.type(opened[1]) == "closed file")
+    local after = read(path)
+    check("forget: ...and writes nothing but ledger rows", after == nil or after == row("keep", "echo keep"), after)
+  end
+-- END fifth audit.
+
 print(state.failures == 0 and "ALL PASSED" or (state.failures .. " FAILED"))
 if state.failures > 0 then rex.stop(1) end
