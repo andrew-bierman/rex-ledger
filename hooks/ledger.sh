@@ -236,7 +236,8 @@ __rl_p='!#$&()*+,./:;<=>?@^_`{|}~\\'
 __rl_auth='(Authorization:[[:blank:]]*)([^A-Za-z[:space:]"%$]|[A-Za-z]+([^]A-Za-z'"$__rl_p"'[:space:]"%-]|[]'"$__rl_p"'-]+[^]'"$__rl_p"'[:space:]"%-]))[^[:space:]"%]*'
 # Quotes are put in here, not with the list: __rl_redact finds this pattern by
 # comparing strings, and zsh writes the list's quotes as \' (same for mysql).
-__rl_auth=${__rl_auth//\%/\'}
+__rl_sq="'"
+__rl_auth=${__rl_auth//\%/$__rl_sq}
 # user:password@ in a URL; the user may hold an @ (user@server). __rl_redact
 # puts the last @ back, as redact.lua does: with different text the recorder
 # cannot find the command line in the pane.
@@ -254,7 +255,7 @@ __RL_REDACT_RES=(
   '('"$__rl_name"'\\?["%][[:space:]]*[=:][[:space:]]*%)[^%]+'
   '(--?[A-Za-z0-9_-]*(password|passwd|passphrase|secret|token|api[-_]?key)[A-Za-z0-9_-]*[[:space:]]+)('"$__rl_quoted"'|[^[:space:]"%\\;|&<>$-])'"$__rl_more"
 )
-__RL_REDACT_RES=("${__RL_REDACT_RES[@]//\%/\'}")
+__RL_REDACT_RES=("${__RL_REDACT_RES[@]//\%/$__rl_sq}")
 __RL_REDACT_AUTH=$__rl_auth
 __RL_REDACT_URL=$__rl_url
 # Flags of a named tool. A command can hold the flag more than once, and the
@@ -267,7 +268,7 @@ __RL_REDACT_URL=$__rl_url
 # starts, not everywhere: "find /var/lib/mysql -print" has no password. Before
 # sshpass -p only its own -v and -P may come: a later -p belongs to ssh.
 __RL_REDACT_MYSQL='(((^|[[:space:]])|(^|[|;&(])[[:space:]]*(sudo[[:space:]]+)?[^[:space:]|;&()]*/)(mysql|mysqldump|mysqladmin|mariadb)[^|;&]*[[:space:]]-p)'"$__rl_word1"
-__RL_REDACT_MYSQL=${__RL_REDACT_MYSQL//\%/\'}
+__RL_REDACT_MYSQL=${__RL_REDACT_MYSQL//\%/$__rl_sq}
 __RL_REDACT_TOOLS=(
   '(curl[^|;&]*[[:space:]](-[A-Za-z]*u|--(proxy-)?user)[[:space:]=]*"[^:"]*:)[^"'$'\001'']+[^"]*'
   '(curl[^|;&]*[[:space:]](-[A-Za-z]*u|--(proxy-)?user)[[:space:]=]*%[^:%]*:)[^%'$'\001'']+[^%]*'
@@ -277,8 +278,8 @@ __RL_REDACT_TOOLS=(
   # docker login -u NAME -p PASSWORD (not docker run -p 80:80: "login" must come first)
   '((docker|podman|buildah|nerdctl)[[:space:]]+login[^|;&]*[[:space:]]-p[[:space:]]*)'"$__rl_word1"
 )
-__RL_REDACT_TOOLS=("${__RL_REDACT_TOOLS[@]//\%/\'}")
-unset __rl_quoted __rl_more __rl_word __rl_word1 __rl_name __rl_auth __rl_p __rl_url
+__RL_REDACT_TOOLS=("${__RL_REDACT_TOOLS[@]//\%/$__rl_sq}")
+unset __rl_quoted __rl_more __rl_word __rl_word1 __rl_name __rl_auth __rl_p __rl_url __rl_sq
 
 # __rl_redact STRING -> REPLY with secrets replaced by [REDACTED].
 __rl_redact() {
