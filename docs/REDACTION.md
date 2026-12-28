@@ -12,9 +12,9 @@ Treat the data directory like your shell history.
 | `NAME: value` and `NAME = value` with the same names | yes | yes | yes |
 | `--password x`, `--token x`, `--api-key=x` style flags | yes | yes | `--password`, `--api-key` |
 | `Authorization:` headers and `Bearer` tokens | yes | yes | yes |
-| Prefixes `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `sk-`, `AKIA` | yes | yes | `ghp_`, `sk-`, `AKIA` |
-| Prefixes `github_pat_`, `glpat-`, `xox[abprs]-`, JWT `eyJ` | yes | yes | `xoxb-` |
-| Prefixes `npm_`, `sk_live_`, `sk_test_`, `rk_live_`, `hf_`, `AIza` | yes | yes | all |
+| Prefixes `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `sk-`, `AKIA` | yes | yes | `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `AKIA` |
+| Prefixes `github_pat_`, `glpat-`, `xox[abprs]-`, JWT `eyJ` | yes | yes | `github_pat_`, `glpat-`, `xoxa-`, `xoxb-`, `xoxp-`, `xoxr-`, `xoxs-`, `eyJ` |
+| Prefixes `npm_`, `sk_live_`, `sk_test_`, `rk_live_`, `hf_`, `AIza` | yes | yes | `npm_`, `sk_live_`, `sk_test_`, `rk_live_`, `hf_`, `AIza` |
 | `user:password@` in URLs | yes | yes | yes |
 | `mysql -pPASSWORD` (also mysqldump, mysqladmin, mariadb) | yes | yes | yes |
 | `sshpass -p PASSWORD` | yes | yes | snippets only |
