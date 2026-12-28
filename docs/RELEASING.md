@@ -2,7 +2,7 @@
 
 Tags and GitHub releases are automatic: see [Releasing](../CONTRIBUTING.md#releasing). The steps below cover verification, install and recovery.
 
-Rex Ledger currently ships as a source-installed Rex plugin. Install it from the Git checkout described in the [README](../README.md#install). The 2026-12-07 repository check found zero tags or GitHub releases. The [CI workflow](../.github/workflows/ci.yml) runs luacheck, the Bash checks and the isolated Rex suite (`scripts/e2e`) on PRs and pushes to `main`. The repository provides no Apple or TestFlight distribution workflow.
+Rex Ledger currently ships as a source-installed Rex plugin. Install it from the Git checkout described in the [README](../README.md#install). Tags and GitHub releases from v0.1.0 through v0.2.11 exist; per [CONTRIBUTING.md](../CONTRIBUTING.md#releasing), qualifying merges to `main` trigger automatic tagging and releasing. The [CI workflow](../.github/workflows/ci.yml) runs luacheck, the Bash checks and the isolated Rex suite (`scripts/e2e`) on PRs and pushes to `main`. The repository provides no Apple or TestFlight distribution workflow.
 
 ## 1. Verify and merge the release candidate
 
