@@ -201,6 +201,18 @@ gpg --batch --passphrase LEAK -c f
 gpg --passphrase=LEAK -c f
 export GPG_PASSPHRASE=LEAK
 tool --key-passphrase 'one LEAK' x
+echo github_pat_LEAKLEAKLEAKLEAK
+echo glpat-LEAKLEAKLEAKLEAK
+echo gho_LEAKLEAKLEAKLEAK
+echo ghu_LEAKLEAKLEAKLEAK
+echo ghs_LEAKLEAKLEAKLEAK
+echo ghr_LEAKLEAKLEAKLEAK
+echo xoxa-LEAKLEAKLEAKLEAK
+echo xoxp-LEAKLEAKLEAKLEAK
+echo xoxr-LEAKLEAKLEAKLEAK
+echo xoxs-LEAKLEAKLEAKLEAK
+echo rk_live_LEAKLEAKLEAKLEAK
+echo eyJLEAKLEAKLEAKLEAK
 SHAPES
 redact_lines() { # redact_lines FILE: the hook's redactor over each line
   REX_LEDGER_DIR=$BASE/shapes-data HISTFILE=/dev/null bash --rcfile <(printf 'source %q\n' "$ROOT/hooks/ledger.sh") -ic \
