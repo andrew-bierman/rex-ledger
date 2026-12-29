@@ -125,11 +125,16 @@ check "again: nothing is added" 'jq -e ".imported == 0 and .skipped.already_impo
 dump >"$WORK/after.sql"
 check "Atuin's rows are as they were" 'cmp -s "$WORK/before.sql" "$WORK/after.sql"'
 
+# The message is looked for in both streams: where `rex do` prints an error is
+# not part of what is tested here.
 out=$(import "db=$WORK/none.db")
 code=$?
-check "a database that is not there is an error" '[[ $code -ne 0 && $(cat "$WORK/err") == *"cannot open the Atuin database"* ]]' "$code $out $(cat "$WORK/err")"
+said="$out $(cat "$WORK/err")"
+check "a database that is not there is an error" '[[ $code -ne 0 && $said == *"cannot open the Atuin database"* ]]' "$code $said"
 out=$(import sinse_days=3)
 code=$?
-check "a misspelt option is an error" '[[ $code -ne 0 && $(cat "$WORK/err") == *"unknown option sinse_days"* ]]' "$code $out $(cat "$WORK/err")"
+said="$out $(cat "$WORK/err")"
+check "a misspelt option is an error" '[[ $code -ne 0 && $said == *"unknown option sinse_days"* ]]' "$code $said"
+check "...and neither run wrote anything" 'cat "$DATA"/commands/*.jsonl | cmp -s - "$WORK/rows"'
 
 finish

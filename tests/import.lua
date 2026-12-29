@@ -11,9 +11,11 @@ local store = require("rex_ledger.store")
 local config = require("rex_ledger.config")
 local atuin = require("rex_ledger.atuin")
 
-local failures = 0
+-- A table, as in tests/unit.lua: a plain local counted in a closure was seen to
+-- lose increments in a `rex do` script (docs/DESIGN.md, findings while building).
+local state = { failures = 0 }
 local function check(name, cond, detail)
-  if not cond then failures = failures + 1 end
+  if not cond then state.failures = state.failures + 1 end
   print((cond and "ok    " or "FAIL  ") .. name .. (not cond and detail ~= nil and (": " .. tostring(detail)) or ""))
 end
 local function write(path, data, mode)
@@ -165,16 +167,23 @@ do
   check("redact: redact=false stores the command as typed", records(cfg)["atuin.a"].cmd:find(token, 1, true) ~= nil)
   check("redact: a malformed pattern stops the import", fails("not a valid Lua pattern", run, fresh("bad", { redact_patterns = "ZZ%d+[" }), {}))
 
-  local getenv = os.getenv
-  rawset(os, "getenv", function(name)
+  -- The environment is replaced the way tests/unit.lua does it: a stand-in for
+  -- the global os table, which the modules look up at each call.
+  local getenv, real_os = os.getenv, os
+  local fake_os = setmetatable({ getenv = function(name)
     if name == "REX_LEDGER_REDACT_EXTRA" then return "ZZ[0-9]+" end
     return getenv(name)
-  end)
-  local refused, why = fails("REX_LEDGER_REDACT_EXTRA", run, fresh("extra"), { row("a", "echo ZZ1") })
-  local allowed = pcall(run, fresh("extra-ported", { redact_patterns = "ZZ%d+" }), { row("a", "echo ZZ1") })
-  rawset(os, "getenv", getenv)
+  end }, { __index = os })
+  local plain, ported = fresh("extra"), fresh("extra-ported", { redact_patterns = "ZZ%d+" })
+  _G["os"] = fake_os
+  local stubbed = os.getenv("REX_LEDGER_REDACT_EXTRA") == "ZZ[0-9]+"
+  local refused, why = fails("REX_LEDGER_REDACT_EXTRA", run, plain, { row("a", "echo ZZ1") })
+  local allowed, aerr = pcall(run, ported, { row("a", "echo ZZ1") })
+  _G["os"] = real_os
+  check("redact: the test's environment is in place", stubbed)
   check("redact: patterns only the hook can use stop the import", refused, why)
-  check("redact: ...unless Lua patterns are given", allowed)
+  check("redact: ...and nothing is written", #store.list_days(plain, "commands") == 0)
+  check("redact: ...unless Lua patterns are given", allowed and (records(ported)["atuin.a"] or {}).cmd == "echo [REDACTED]", aerr)
 end
 do
   local cfg = fresh("length")
@@ -212,6 +221,7 @@ do
     row("ok", "ls"),
     row("deleted", "rm x", { deleted = 1 }),
     row("running", "sleep 1000", { dur_ms = -1, exit = -1 }),
+    row("no-exit", "ls old", { dur_ms = 2000, exit = -1 }), -- atuin import from zsh
     row("empty", "  "),
     row("future", "ls", { ts_ms = future }),
     row("cmd", "FOO=1 pass show x"),
@@ -220,8 +230,9 @@ do
   })
   local s = res.skipped
   local _, n = records(cfg)
-  check("skip: only the plain row is imported", n == 1 and res.imported == 1 and res.read == 8, rex.json.encode(res))
-  check("skip: deleted and unfinished rows", s.deleted == 1 and s.unfinished == 1, rex.json.encode(s))
+  check("skip: only the plain row is imported", n == 1 and res.imported == 1 and res.read == 9, rex.json.encode(res))
+  check("skip: deleted rows", s.deleted == 1, s.deleted)
+  check("skip: rows without a duration or without an exit status", s.unfinished == 2, s.unfinished)
   check("skip: rows without a command or from the future", s.invalid == 2, s.invalid)
   check("skip: ignore_cmds and ignore_dirs", s.ignored == 2, s.ignored)
   check("skip: rows retention would delete", s.too_old == 1, s.too_old)
@@ -320,5 +331,5 @@ do
 end
 
 rex.exec = real_exec
-print(failures == 0 and "ALL PASSED" or (failures .. " FAILED"))
-if failures > 0 then rex.stop(1) end
+print(state.failures == 0 and "ALL PASSED" or (state.failures .. " FAILED"))
+if state.failures > 0 then rex.stop(1) end

@@ -39,7 +39,7 @@ The ledger's own options work as they do for the recorder: as `REX_LEDGER_*` var
 | --- | --- |
 | `recorded` | The command ended after the first one the hook recorded, or less than a second before it. Those are normally in the ledger already. `all=true` imports them too, and then a command that both recorded shows up twice. |
 | `already_imported` | An earlier run imported it. Running the script again only adds what is new. |
-| `unfinished` | Atuin has no duration for it: it is still running, its shell was closed, or it came from `atuin import`, which knows no exit code or duration. |
+| `unfinished` | Atuin has no duration or no exit code for it (it stores `-1`): the command is still running, its shell was closed, or it came from `atuin import`, which never knows the exit code. Stored with `-1`, it would show as a failed command. |
 | `deleted` | Deleted in Atuin. |
 | `ignored` | `ignore_cmds` or `ignore_dirs` covers it. |
 | `too_old` | Older than `since_days`, or than `retention_days` (365), after which the ledger would delete it anyway. `retention_days=0` imports everything, but set `REX_LEDGER_RETENTION_DAYS=0` for the recorder too, or it prunes those days when it starts. |
@@ -57,7 +57,7 @@ Each row becomes a `command` record as described in [DESIGN.md](DESIGN.md#comman
 | `cmd`, `trunc` | `command`, redacted, then cut to 2000 bytes like the hook does |
 | `cwd` | `cwd` as Atuin stored it |
 | `host`, `user` | `hostname`, which holds `host:user` |
-| `actor` | `agent` when `author_kind` says so, else `human` |
+| `actor` | `agent` when `author_kind` says so, else `human` (also when `author_kind` is empty and only Atuin's `author` names an agent) |
 | `actor_src` | `import:atuin` |
 
 There is no `session`, `block`, `pid` or `tty`, and no output. **Jump to its pane** and **Show recorded output** therefore have nothing to show for an imported command.
@@ -77,6 +77,6 @@ Nothing is sent anywhere. Atuin's database is opened read-only, so its rows neve
 ## Limits
 
 - Run one import at a time. Two at once can both write the same command.
-- Atuin's sync brings in commands from your other machines. They are imported like local ones, under the host they ran on.
+- Atuin's sync brings in commands from your other machines. They are imported like local ones, under the host they ran on. The `recorded` rule goes by time alone, so it also holds back what those machines ran after the hook's first command here; `all=true` brings that in, along with the duplicates described above.
 - An import that stops half-way, on a full disk for example, keeps what it wrote. Run it again to go on.
 - The script is one pass over the whole history, one `sqlite3` run per batch. It has not been timed on a large history.
