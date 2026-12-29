@@ -47,11 +47,12 @@ end
 
 local function plural(n, word) return n .. " " .. word .. (n == 1 and "" or "s") end
 
--- load_file reads one day file: its decoded rows, how many lines do not parse
--- (and the number of the first one), and whether it ends in half a line. It
--- reads the files itself, not through store.search, which only counts bad lines.
+-- load_file reads one day file: its decoded rows, how many lines it has, how
+-- many of them do not parse (and the number of the first one), and whether it
+-- ends in half a line. It reads the files itself, not through store.search,
+-- which only counts bad lines.
 local function load_file(path)
-  local out = { rows = {}, bad = 0 }
+  local out = { rows = {}, bad = 0, lines = 0 }
   local f, err = io.open(path, "r")
   if not f then
     if not tostring(err):lower():find("no such file", 1, true) then out.err = tostring(err) end
@@ -81,6 +82,9 @@ local function load_file(path)
     end
     pos = (nl or #data) + 1
   end
+  -- Empty lines and a last line without its newline count, as they do for the
+  -- recorder's daily limit (store.count_lines).
+  out.lines = number
   return out
 end
 
@@ -148,7 +152,8 @@ end
 -- new_state holds what several checks need, each read once.
 local function new_state(cfg, ctx)
   local st = { cfg = cfg, ctx = ctx, now = os.time() }
-  local files, shell, rc = {}, nil, nil
+  -- Tables only: see the note above st.recent.
+  local files, memo = {}, {}
 
   -- The plugin directory as an absolute path, for lines to paste elsewhere.
   local plugin = PLUGIN or "PATH-TO/rex-ledger"
@@ -167,9 +172,10 @@ local function new_state(cfg, ctx)
   -- day more on each side absorbs a timezone difference with the shell. Steps
   -- from noon, because a day can have 23 hours.
   --
-  -- A list, not a callback: a pcall that catches an error (a line that does not
-  -- parse) was seen to cut the link between a local and the closures that
-  -- assign it (docs/DESIGN.md, "New findings").
+  -- A list, not a callback that assigns the caller's locals: after an action
+  -- raised, a local and the closure that assigns it were seen to drift apart
+  -- in Rex's Lua (docs/DESIGN.md, "New findings"), and load_file catches an
+  -- error for every line that does not parse. Closures here share only tables.
   function st.recent(kind)
     local out, t = {}, os.date("*t", st.now)
     for i = -1, 2 do
@@ -195,16 +201,16 @@ local function new_state(cfg, ctx)
   end
 
   function st.shell()
-    if not shell then
+    if not memo.shell then
       local fine, found, why = pcall(pane_shell, ctx)
-      shell = { fine = fine, found = fine and found or nil, why = fine and why or found }
+      memo.shell = { fine = fine, found = fine and found or nil, why = fine and why or found }
     end
-    return shell
+    return memo.shell
   end
 
   function st.rc()
-    if not rc then rc = read_rc(st.shell().found and st.shell().found.name) end
-    return rc
+    if not memo.rc then memo.rc = read_rc(st.shell().found and st.shell().found.name) end
+    return memo.rc
   end
 
   return st
@@ -340,7 +346,7 @@ local function check_hook(st)
       "Make this the last line of " .. rc.shown .. " and open a new pane: " .. st.source_line
   end
   return "warn", summary .. ", although " .. rc.shown .. " mentions the hook",
-    "Open a new pane and run a command. If this stays, look for a line starting with \"rex-ledger:\" in that pane, and check that "
+    "Run a command in this pane and check again. If this stays, open a new pane, look for a line starting with \"rex-ledger:\" in it, and check that "
       .. rc.shown .. " ends with: " .. st.source_line
 end
 
@@ -402,8 +408,8 @@ local function check_recorder(st)
   end
   if not first then return "ok", "not checked: no recent command from a pane to judge by" end
 
-  local path = store.path(cfg, "snippets", first.day)
-  if store.count_lines(path) >= cfg.max_snippets_per_day then
+  -- Counted from the file read above, the way the recorder counts its limit.
+  if (st.file(cfg.dir, "snippets", first.day)).lines >= cfg.max_snippets_per_day then
     return "warn", first.day .. " has reached max_snippets_per_day (" .. cfg.max_snippets_per_day .. "), so the recorder stores no more output",
       "Restart the recorder with a higher limit: REX_LEDGER_MAX_SNIPPETS_PER_DAY=" .. math.max(1000, cfg.max_snippets_per_day * 2)
         .. " " .. st.recorder_line
@@ -472,7 +478,8 @@ local CHECKS = {
 -- row, so it cannot hide what the others found.
 function M.check(cfg, ctx)
   local st = new_state(cfg, ctx or {})
-  st.version = require("rex_ledger").version
+  local loaded, ledger = pcall(require, "rex_ledger")
+  st.version = loaded and type(ledger) == "table" and ledger.version or nil
   local out = { problems = 0, version = st.version, dir = cfg.dir, checks = {} }
   for _, c in ipairs(CHECKS) do
     local fine, status, summary, fix = pcall(c[2], st)

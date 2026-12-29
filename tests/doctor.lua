@@ -186,6 +186,7 @@ do
   write(env.HOME .. "/.bashrc", "if [ -t 0 ]; then\n  source /plugin/hooks/ledger.sh\nfi\n\n# end\n")
   c = row(doctor.check(cfg, other), "hook")
   check("hook: a closing fi, blank lines and comments may follow it", c.status == "warn" and not has(c.summary, "must come last"), c.summary)
+  check("hook: a pane nobody typed in yet is told to run a command first", has(c.fix, "Run a command in this pane"), c.fix)
   assert(os.remove(env.HOME .. "/.bashrc"))
   c = row(doctor.check(cfg, other), "hook")
   check("hook: gives the line to add when the rc file lacks it", c.status == "warn" and has(c.fix, "~/.bashrc") and has(c.fix, "source \""), c.fix)
@@ -250,7 +251,10 @@ do
   write(snippets, snippet("three"))
   r = doctor.check(cfg, CTX)
   check("recorder: ok again once the newest command has output", r.ok, describe(r))
-  write(commands, command("just-now", NOW - os.time() * 1000), "a")
+  -- Stamped two seconds ahead of the clock: os.time counts whole seconds, and
+  -- this row has to stay inside the recorder's three seconds for the two runs
+  -- below, also on a slow machine.
+  write(commands, command("just-now", NOW - os.time() * 1000 - 2000), "a")
   r = doctor.check(cfg, CTX)
   check("recorder: a command that ended just now is not judged", r.ok, describe(r))
   write(commands, rex.json.encode({ v = 1, kind = "command", id = "ssh", ts = NOW - 10000, dur_ms = 0, exit = 0, cmd = "echo outside" }) .. "\n", "a")
