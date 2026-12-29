@@ -96,7 +96,9 @@ local function query(db, sql)
     fail("sqlite3 cannot read " .. db .. ": " .. (why ~= "" and why or "exit status " .. tostring(r.code)))
   end
   if not r.stdout:find("%S") then return {} end -- no rows print nothing at all
-  local rows, derr = rex.json.decode(r.stdout)
+  -- pcall as in store.lua: the text comes from another program.
+  local ok, rows, derr = pcall(rex.json.decode, r.stdout)
+  if not ok then rows, derr = nil, rows end
   if type(rows) ~= "table" then fail("sqlite3 did not return JSON for " .. db .. ": " .. tostring(derr)) end
   return rows
 end
@@ -116,8 +118,8 @@ local function columns(db)
 end
 
 -- page_sql(have, limit) returns a function of the last rowid read. Atuin stores
--- nanoseconds, which do not fit a Lua number, so SQL divides them. An
--- unfinished command has duration -1, which the division alone would turn to 0.
+-- nanoseconds, which do not fit a Lua number, so SQL divides them. A command
+-- without a known duration has -1, which the division alone would turn to 0.
 local function page_sql(have, limit)
   local head = "SELECT rowid AS rid, id, timestamp/1000000 AS ts_ms,"
     .. " CASE WHEN duration < 0 THEN -1 ELSE duration/1000000 END AS dur_ms, exit,"
@@ -282,7 +284,11 @@ function M.run(cfg, opts)
   -- like the hook, the local day the command ended on.
   local function reason(row)
     if row.deleted == 1 then return "deleted" end
+    -- Atuin writes -1 for what it does not know: both for a command that never
+    -- reported its end, and the exit status alone for one `atuin import` read
+    -- from a zsh history with durations. Stored, that would be a failed command.
     if type(row.dur_ms) == "number" and row.dur_ms < 0 then return "unfinished" end
+    if type(row.exit) == "number" and row.exit < 0 then return "unfinished" end
     if not valid(row, now * 1000) then return "invalid" end
     if known[PREFIX .. row.id] then return "already_imported" end
     local end_ms = row.ts_ms + row.dur_ms
