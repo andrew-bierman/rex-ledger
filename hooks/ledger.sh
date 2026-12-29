@@ -281,6 +281,44 @@ __RL_REDACT_TOOLS=(
 __RL_REDACT_TOOLS=("${__RL_REDACT_TOOLS[@]//\%/$__rl_sq}")
 unset __rl_quoted __rl_more __rl_word __rl_word1 __rl_name __rl_auth __rl_p __rl_url __rl_sq
 
+# Private key blocks, also when the command line holds only one end of the
+# block (a cut can drop it). The same rule as redact.lua: an END without a
+# BEGIN replaces from the start through that END, and a BEGIN without an END
+# replaces through the end of the text.
+__RL_KEY_BEGIN='-----BEGIN [A-Z ]*PRIVATE KEY[ A-Z]*-----'
+__RL_KEY_END='-----END [A-Z ]*PRIVATE KEY[ A-Z]*-----'
+__rl_redact_keys() {
+  local s=$1 out= b= e= bpre= epre= rest= has_b= has_e=
+  while :; do
+    b= e= bpre= epre= has_b= has_e=
+    if [[ $s =~ $__RL_KEY_BEGIN ]]; then
+      if [ "$__RL_SHELL" = zsh ]; then b=$MATCH; else b=${BASH_REMATCH[0]}; fi
+      bpre=${s%%"$b"*}
+      has_b=1
+    fi
+    if [[ $s =~ $__RL_KEY_END ]]; then
+      if [ "$__RL_SHELL" = zsh ]; then e=$MATCH; else e=${BASH_REMATCH[0]}; fi
+      epre=${s%%"$e"*}
+      has_e=1
+    fi
+    if [ -z "$has_b$has_e" ]; then break; fi
+    if [ -n "$has_e" ] && { [ -z "$has_b" ] || [ "${#epre}" -lt "${#bpre}" ]; }; then
+      out+='[REDACTED]'
+      s=${s#*"$e"}
+      continue
+    fi
+    out+=$bpre'[REDACTED]'
+    rest=${s#*"$b"}
+    if [[ $rest =~ $__RL_KEY_END ]]; then
+      if [ "$__RL_SHELL" = zsh ]; then e=$MATCH; else e=${BASH_REMATCH[0]}; fi
+      s=${rest#*"$e"}
+    else
+      s=
+    fi
+  done
+  REPLY=$out$s
+}
+
 # __rl_redact STRING -> REPLY with secrets replaced by [REDACTED].
 __rl_redact() {
   local s=$1 out m keep re nc=
@@ -295,6 +333,7 @@ __rl_redact() {
     shopt -q nocasematch && nc=1
     shopt -s nocasematch
   fi
+  __rl_redact_keys "$s"; s=$REPLY
   local -a res=("${__RL_REDACT_RES[@]}")
   if [ -n "${REX_LEDGER_REDACT_EXTRA-}" ]; then
     local line
