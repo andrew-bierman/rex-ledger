@@ -41,10 +41,11 @@ rex do ledger_doctor quiet=true --json
 
 ## Commands are missing
 
-1. The hook has to be sourced by the shell in the pane, on the **last line** of `~/.bashrc` (`~/.zshrc` for zsh). In plain Bash, a line after it that changes `PROMPT_COMMAND` makes the hook stop recording.
-2. Panes that were open before you added the line do not have the hook. Open a new one.
-3. When the hook does not load or stops, it prints one line starting with `rex-ledger:` in that pane. Look for it near the top.
-4. Some lines are left out on purpose: those with a leading space or repeated ones (depending on `HISTCONTROL`), and commands or directories in `REX_LEDGER_IGNORE_CMDS` and `REX_LEDGER_IGNORE_DIRS`.
+1. A pane you have not run a command in yet has nothing recorded, so the `hook` check warns there too. Run one and check again.
+2. The hook has to be sourced by the shell in the pane, on the **last line** of `~/.bashrc` (`~/.zshrc` for zsh). In plain Bash, a line after it that changes `PROMPT_COMMAND` makes the hook stop recording.
+3. Panes that were open before you added the line do not have the hook. Open a new one.
+4. When the hook does not load or stops, it prints one line starting with `rex-ledger:` in that pane. Look for it near the top.
+5. Some lines are left out on purpose: those with a leading space or repeated ones (depending on `HISTCONTROL`), and commands or directories in `REX_LEDGER_IGNORE_CMDS` and `REX_LEDGER_IGNORE_DIRS`.
 
 The check reads only that one rc file. When yours sources the hook through another file, the advice to add the line does not apply, but the rest does.
 
