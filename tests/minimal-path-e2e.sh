@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Isolated real-Rex E2E test for rex-ledger under minimal launchd PATH=/usr/bin:/bin.
-# Verifies all 7 registered actions on both an empty/missing data dir and seeded records.
+# Verifies all 8 registered actions on both an empty/missing data dir and seeded records.
 set -euo pipefail
 
 if [[ ${1:-} != --fixture ]]; then
@@ -43,8 +43,8 @@ end
 dofile(os.getenv("XDG_CONFIG_HOME") .. "/rex/plugins/rex-ledger/init.lua").setup{}
 LUA
 
-if out=$(rx config check 2>&1) && echo "$out" | grep -qx 'actions: 7'; then
-  ok "rex config check registers 7 actions"
+if out=$(rx config check 2>&1) && echo "$out" | grep -qx 'actions: 8'; then
+  ok "rex config check registers 8 actions"
 else
   bad "rex config check" "$out"
 fi
@@ -82,6 +82,14 @@ else
   bad "ledger_forget (empty)" "$out"
 fi
 
+if out=$(rx do -s "$SID" -b "$SH_BID" ledger_doctor quiet=true 2>&1) &&
+   echo "$out" | jq -e '(.ok | not) and (.checks[] | select(.id == "data_dir") | .status == "fail" and (.fix | contains("/hooks/ledger.sh")))' >/dev/null 2>&1 &&
+   [[ ! -e $DATA ]]; then
+  ok "ledger_doctor reports a missing data dir, gives the hook line and creates nothing"
+else
+  bad "ledger_doctor (empty)" "$out"
+fi
+
 if out=$(rx do -s "$SID" -b "$SH_BID" ledger_rerun id=missing-1 2>&1); then
   bad "ledger_rerun missing id should fail" "$out"
 elif echo "$out" | grep -qi "no ledger entry"; then
@@ -98,7 +106,7 @@ else
   bad "ledger_output missing id error" "$out"
 fi
 
-# 2. Seed commands (including corrupted JSONL, quotes, tabs, newlines) in a non-git dir and exercise all 7 actions under PATH=/usr/bin:/bin.
+# 2. Seed commands (including corrupted JSONL, quotes, tabs, newlines) in a non-git dir and exercise all 8 actions under PATH=/usr/bin:/bin.
 DAY=$(date +%Y-%m-%d)
 NOW_MS=$(( $(date +%s) * 1000 ))
 mkdir -p "$DATA/commands" "$DATA/snippets"
@@ -120,6 +128,17 @@ if out=$(rx do -s "$SID" -b "$SH_BID" ledger_list 2>&1) && echo "$out" | jq -e '
   ok "ledger_list returns seeded entries and counts corrupted JSONL line under PATH=/usr/bin:/bin"
 else
   bad "ledger_list (seeded+corrupt)" "$out"
+fi
+
+# Without quiet=true the result also goes through rex.ui.pick (the stub above answers).
+if out=$(rx do -s "$SID" -b "$SH_BID" ledger_doctor 2>&1) &&
+   echo "$out" | jq -e --arg f "commands/$DAY.jsonl (first: line 2)" '
+     (.checks | map({key: .id, value: .}) | from_entries) as $c
+     | $c.hook.status == "ok" and $c.recorder.status == "ok" and (.not_shown == null)
+       and $c.integrity.status == "warn" and ($c.integrity.summary | contains($f))' >/dev/null 2>&1; then
+  ok "ledger_doctor locates the corrupted JSONL line under PATH=/usr/bin:/bin"
+else
+  bad "ledger_doctor (seeded+corrupt)" "$out"
 fi
 
 if out=$(rx do -s "$SID" -b "$SH_BID" ledger_search 2>&1) && echo "$out" | jq -e '.id == "minpath-1" and .entered == false and .bytes_written > 0' >/dev/null 2>&1; then

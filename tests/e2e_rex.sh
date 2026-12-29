@@ -106,11 +106,11 @@ seed() {
     >>"$DATA/commands/$(date -d "@$2" +%F 2>/dev/null || date -r "$2" +%F).jsonl"
 }
 
-rex config check --json | jq -e '(.diagnostics // []) == [] and (.actions | length) == 7' >/dev/null ||
+rex config check --json | jq -e '(.diagnostics // []) == [] and (.actions | length) == 8' >/dev/null ||
   fail "config check: $(rex config check --json)"
 rex config reload >/dev/null
-[[ $(rex actions | grep -c '^ledger_') == 7 ]] || fail "server does not offer the 7 actions"
-pass "config check is clean and the server registers all 7 actions"
+[[ $(rex actions | grep -c '^ledger_') == 8 ]] || fail "server does not offer the 8 actions"
+pass "config check is clean and the server registers all 8 actions"
 
 created=$(rex new ledger-e2e-1 --json --shell none -c "$WORK" -- "${SHELL_CMD[@]}")
 S1=$(jq -er .session_id <<<"$created"); sessions+=("$S1")
@@ -353,6 +353,25 @@ if grep -Ei 'warn|bad argument|^Error' "$HOME/rec2.log"; then fail "the recorder
 stop_recorder
 pass "recorder: a pane closed mid-command leaves no record and later commands are still recorded"
 
+# ledger_doctor in a pane set up as users have it, with the recorder up, then down.
+# doctor_says CHECK STATUS: what the check reports for the first pane.
+doctor_says() {
+  act "$S1" "$B1" ledger_doctor quiet=true |
+    jq -e --arg id "$1" --arg status "$2" '.checks[] | select(.id == $id) | .status == $status' >/dev/null
+}
+start_recorder "$HOME/doctor-recorder.log" "$ROOT/recorder.lua"
+type_cmd "$S1" "$B1" 'echo doctor-up'
+expect_snippet doctor-up "$S1" "$B1" doctor-up
+out=$(act "$S1" "$B1" ledger_doctor quiet=true)
+expect "$out" '.dir == $dir and ([.checks[] | select(.status == "ok") | .id] | contains(["data_dir", "dir_match", "hook", "recorder", "integrity"]))' --arg dir "$DATA"
+stop_recorder
+type_cmd "$S1" "$B1" 'echo doctor-down'
+until_ok "ledger_doctor to miss the recorder" doctor_says recorder warn
+out=$(act "$S1" "$B1" ledger_doctor quiet=true)
+expect "$out" '(.ok | not) and (.checks[] | select(.id == "recorder") | .fix | endswith("/plugins/rex-ledger/recorder.lua\" --all"))'
+doctor_says hook ok || fail "ledger_doctor no longer sees the hook: $out"
+pass "ledger_doctor: the hook and the recorder are ok while they run, and a stopped recorder is reported with its start line"
+
 # Regression: recorder.lua loaded twice in one process (seen once with Rex, see
 # recorder.lua) registered two handlers and wrote every snippet twice.
 printf 'dofile([[%s/recorder.lua]])\ndofile([[%s/recorder.lua]])\n' "$ROOT" "$ROOT" >"$HOME/twice.lua"
@@ -412,5 +431,10 @@ mkdir "$HOME/unit"
 rex "do" -s "$S1" -b "$B1" "$ROOT/tests/unit.lua" "dir=$HOME/unit" >"$HOME/unit.log" 2>&1 ||
   { grep -v '^ok' "$HOME/unit.log" >&2; fail "tests/unit.lua"; }
 pass "unit checks in Rex's Lua ($(grep -c '^ok' "$HOME/unit.log") checks)"
+
+mkdir "$HOME/doctor"
+rex "do" -s "$S1" -b "$B1" "$ROOT/tests/doctor.lua" "dir=$HOME/doctor" >"$HOME/doctor.log" 2>&1 ||
+  { grep -v '^ok' "$HOME/doctor.log" >&2; fail "tests/doctor.lua"; }
+pass "ledger_doctor checks in Rex's Lua ($(grep -c '^ok' "$HOME/doctor.log") checks)"
 
 printf 'REX_E2E_OK (%d passed)\n' "$PASS"
