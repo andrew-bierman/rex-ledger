@@ -21,6 +21,7 @@ function M.setup(opts, _ctx)
     end
   end
   require("rex_ledger.actions").define(cfg)
+  require("rex_ledger.doctor").define(cfg)
   return cfg
 end
 
