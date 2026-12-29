@@ -4,7 +4,8 @@
 --
 -- Snippets are redacted (redact.lua), can be switched off (`snippets = false`
 -- or REX_LEDGER_SNIPPETS=0), skip ignored commands and directories, are capped
--- per day, and old ones are pruned when the recorder starts.
+-- per day, and old ones are pruned when the recorder starts and once a day
+-- while it runs.
 --
 -- Docs: https://www.superlogical.com/rex/docs/automate/lua-events (rex.on)
 --       https://www.superlogical.com/rex/docs/reference/events (terminal events)
@@ -18,6 +19,7 @@ local MAX_DONE = 5000 -- remembered command ids (a ring: oldest forgotten first)
 local MAX_QUEUE = 50 -- unsnippeted commands remembered per block
 local MAX_BLOCKS = 200 -- blocks with a queue at once; a closed pane never drains its own
 M.MAX_BLOCKS = MAX_BLOCKS
+local COUNT_DAYS = 3 -- days a snippet count is kept: the poller reads back two days, one spare for DST
 
 -- Data directories this process already records, so a second run() is a no-op.
 local running = {}
@@ -125,16 +127,37 @@ function M.run(cfg)
     cfg.snippet_bytes, cfg.max_snippets_per_day))
   local ok, err = store.private_tree(cfg)
   if not ok then error("rex-ledger: cannot create " .. cfg.dir .. ": " .. tostring(err), 0) end
-  local pruned = store.prune(cfg)
-  if pruned.commands + pruned.snippets > 0 then
-    rex.log("info", string.format("rex-ledger: pruned %d command and %d snippet day files", pruned.commands, pruned.snippets))
+  local counts = {} -- day -> snippets written by this process (seeded from the file)
+  local maintained -- the day maintain() last ran for
+
+  -- maintain applies the retention settings and drops the counts of past days.
+  -- It runs at start and at the first prompt of each new day: a recorder is
+  -- left running for weeks, and pruning only at start kept every snippet on
+  -- disk for as long as it ran. The day is remembered before the prune, so one
+  -- that fails is tried again the next day and not at every prompt.
+  local function maintain(day)
+    maintained = day
+    -- One key per day would otherwise stay for the life of the process. A late
+    -- command of a dropped day only makes over_cap count its file again.
+    local oldest = store.day_of(os.time() - COUNT_DAYS * 86400)
+    for d in pairs(counts) do
+      if d < oldest then counts[d] = nil end
+    end
+    -- A prune that raises must not take the snippets of this prompt with it.
+    local fine, pruned = pcall(store.prune, cfg)
+    if not fine then
+      rex.log("warn", "rex-ledger: cannot prune old day files: " .. tostring(pruned))
+    elseif pruned.commands + pruned.snippets > 0 then
+      rex.log("info", string.format("rex-ledger: pruned %d command and %d snippet day files", pruned.commands, pruned.snippets))
+    end
   end
+
+  maintain(store.day_of(os.time()))
   running[cfg.dir] = true
   local poller = store.poller(cfg)
   local pending = {} -- block id -> queue (array) of command records not yet snippeted
   local npending, pending_seq = 0, 0 -- queues in `pending`; creation counter
   local done = ring(MAX_DONE) -- command id -> true
-  local counts = {} -- day -> snippets written by this process (seeded from the file)
 
   local function over_cap(day)
     if not counts[day] then counts[day] = store.count_lines(store.path(cfg, "snippets", day)) end
@@ -195,6 +218,8 @@ function M.run(cfg)
   -- docs: automate/lua-events rex.on; reference/events "Terminal Events"
   rex.on("terminal.pwd_changed", function(ctx)
     if not ctx.block_id then return end
+    local day = store.day_of(os.time())
+    if day ~= maintained then maintain(day) end
     for _, rec in ipairs(poller:poll()) do
       -- A row without a command text is no ledger entry (search skips it too),
       -- so a snippet for it could never be shown.
