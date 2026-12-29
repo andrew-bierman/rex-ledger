@@ -127,6 +127,11 @@ printf 'echo "line1\nline2"\ncat <<EOF\nhere doc\nEOF\necho \xc3\xa9\xe6\x97\xa5
 C=$(cmds_of "$BASE/multi/data")
 check "multi-line commands and here-documents keep their newlines" \
   '[[ $C == *"echo \"line1\\nline2\""* && $C == *"cat <<EOF\\nhere doc\\nEOF"* ]]' "$C"
+printf '%s\n' 'cat <<EOF' '-----BEGIN RSA PRIVATE KEY-----' 'LEAKLEAKLEAKLEAK' \
+  '-----END RSA PRIVATE KEY-----' 'EOF' 'exit' | run_shell keyblock ''
+K=$(cmds_of "$BASE/keyblock/data")
+check "private key blocks in multi-line commands are redacted" \
+  '[[ $K == *"cat <<EOF\\n[REDACTED]\\nEOF"* && $K != *LEAKLEAK* ]]' "$K"
 # In a UTF-8 locale the C1 control character U+0085 becomes a space. In the C
 # locale (CI, the Rex fixture) bash sees two bytes that are no control
 # characters there, so they stay: still valid UTF-8 and valid JSON.
@@ -213,6 +218,9 @@ echo xoxr-LEAKLEAKLEAKLEAK
 echo xoxs-LEAKLEAKLEAKLEAK
 echo rk_live_LEAKLEAKLEAKLEAK
 echo eyJLEAKLEAKLEAKLEAK
+-----BEGIN RSA PRIVATE KEY----- LEAKLEAKLEAKLEAK
+LEAKLEAKLEAKLEAK -----END RSA PRIVATE KEY-----
+-----BEGIN PGP PRIVATE KEY BLOCK----- LEAKLEAKLEAKLEAK -----END PGP PRIVATE KEY BLOCK-----
 SHAPES
 redact_lines() { # redact_lines FILE: the hook's redactor over each line
   REX_LEDGER_DIR=$BASE/shapes-data HISTFILE=/dev/null bash --rcfile <(printf 'source %q\n' "$ROOT/hooks/ledger.sh") -ic \

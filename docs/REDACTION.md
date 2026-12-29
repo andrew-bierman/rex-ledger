@@ -20,8 +20,8 @@ Treat the data directory like your shell history.
 | `sshpass -p PASSWORD` | yes | yes | snippets only |
 | `docker login -p PASSWORD` (also podman, buildah, nerdctl) | yes | yes | yes |
 | `curl -u user:pass` (also `-u :pass`, `-sSu`), `--user`, `--proxy-user` | yes | yes | yes |
-| Private key blocks, also with one end cut off | no | yes | yes |
-| JSON `"password": "..."` | no | yes | yes |
+| Private key blocks, also with one end cut off | yes | yes | yes |
+| JSON `"password": "..."` | yes | yes | yes |
 
 "Exercised by a test" means `tests/hook.sh`, `tests/unit.lua` or `tests/verify.lua` feeds that shape in and checks it is gone. Rows marked **no** are written from the code, not verified.
 
