@@ -7,7 +7,8 @@
 # Covers: hook-written records read back byte for byte (backslashes,
 # quotes, UTF-8, an invalid byte) through a symlinked data directory; forget
 # keeping every other line and the 600/700 modes; shells appending while
-# forget rewrites a day file over 1 MB; a rewrite killed half-way.
+# forget rewrites a day file over 1 MB; a rewrite killed half-way; the
+# recorder's daily retention (tests/recorder_prune.lua).
 #
 # Runs on its own disposable server (tests/isolated-rex.py), never the live
 # one. Skips when there is no Rex: plain lua and luajit are not the Lua the
@@ -260,6 +261,22 @@ elif [[ $(grep -c '"id":"victim\.' "$FILE") == 0 && $(valid "$FILE") == "39999 0
   echo "note  kill: the rewrite finished before it could be killed; the file is whole (not counted)"
 else
   bad "kill: the day file is neither as it was nor rewritten whole" "$(valid "$FILE") $(cat "$WORK/kill.out")"
+fi
+
+# 5. The recorder applies retention every day it runs. The Lua test moves the
+# clock itself; each of its checks counts here.
+prior=$FAILS
+out=$(rex "do" "$ROOT/tests/recorder_prune.lua" "dir=$WORK/prune" 2>&1)
+status=$?
+while IFS= read -r line; do
+  case $line in
+    "ok    "*) ok "${line#ok    }" ;;
+    "FAIL  "*) bad "${line#FAIL  }" ;;
+  esac
+done <<<"$out"
+# A script that raised half-way has no FAIL line of its own.
+if [[ $FAILS -eq $prior && ( $status -ne 0 || $out != *"ALL PASSED"* ) ]]; then
+  bad "recorder: tests/recorder_prune.lua did not finish" "exit $status: $out"
 fi
 
 if [[ $FAILS -eq 0 ]]; then

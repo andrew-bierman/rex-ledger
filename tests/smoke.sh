@@ -49,7 +49,7 @@ bash tests/install.sh || fail "tests/install.sh"
 echo "== rex config check"
 rx config check tests/config.lua >"$RUN/check.out" || { cat "$RUN/check.out"; fail "rex config check"; }
 sed 's/^/   /' "$RUN/check.out"
-grep -q '^actions: 7' "$RUN/check.out" || fail "expected 7 actions"
+grep -q '^actions: 8' "$RUN/check.out" || fail "expected 8 actions"
 
 echo "== README install layout: check, reload and list registered actions"
 CONFIG=$XDG_CONFIG_HOME/rex
@@ -58,12 +58,12 @@ mkdir -p "$CONFIG/plugins" && ln -s "$ROOT" "$PLUGIN" || fail "install fixture p
 echo 'require("plugins.rex-ledger").setup({ key = "ctrl+alt+h" })' >"$CONFIG/init.lua"
 rx config check >"$RUN/install-check.out" || { cat "$RUN/install-check.out"; fail "check installed config"; }
 sed 's/^/   /' "$RUN/install-check.out"
-grep -qx 'exists: yes' "$RUN/install-check.out" && grep -qx 'actions: 7' "$RUN/install-check.out" &&
-  grep -qx 'bindings: 1' "$RUN/install-check.out" || fail "installed config: expected 7 actions and 1 binding"
+grep -qx 'exists: yes' "$RUN/install-check.out" && grep -qx 'actions: 8' "$RUN/install-check.out" &&
+  grep -qx 'bindings: 1' "$RUN/install-check.out" || fail "installed config: expected 8 actions and 1 binding"
 rx config reload || fail "reload installed config"
 rx actions >"$RUN/actions.out" || fail "list installed actions"
 installed=$(awk '$1 ~ /^ledger_/ {print $1}' "$RUN/actions.out" | LC_ALL=C sort)
-expected=$'ledger_forget\nledger_jump\nledger_list\nledger_output\nledger_prune\nledger_rerun\nledger_search'
+expected=$'ledger_doctor\nledger_forget\nledger_jump\nledger_list\nledger_output\nledger_prune\nledger_rerun\nledger_search'
 [ "$installed" = "$expected" ] || fail "unexpected registered Ledger actions: $installed"
 printf '%s\n' "$installed"
 

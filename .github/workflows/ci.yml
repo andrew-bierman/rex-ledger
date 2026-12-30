@@ -18,7 +18,7 @@ jobs:
           persist-credentials: false
       - name: Install luacheck
         run: sudo apt-get update && sudo apt-get install -y lua-check
-      - run: luacheck lua init.lua recorder.lua tests
+      - run: luacheck lua init.lua recorder.lua import.lua tests
 
   # The repository rulesets require the checks named `hook` and `factory-proof`.
   hook:
@@ -43,6 +43,7 @@ jobs:
           bash -n tests/minimal-path-e2e.sh
           bash -n tests/install.sh
           bash -n tests/store-e2e.sh
+          bash -n tests/import-e2e.sh
           bash tests/hook.sh
           bash tests/install.sh
           BASH
