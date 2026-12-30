@@ -107,8 +107,8 @@ newest wins.
 
 | View | Built from |
 | --- | --- |
-| Command blocks (a card per command with exit, duration, output) | `command` + `snippet` joined on `cmd_id`, grouped by `block`, ordered by `ts`. Needs command-scoped snippets to be good; see roadmap. |
-| Composer fed by history | `ledger_list` / `store.search` filtered by `cwd`, `session`, `exit`. Entries are already plain command strings. |
+| Command blocks (a card per command with exit, duration, output) | `command` + `snippet` joined on `cmd_id`, grouped by `block`, ordered by `ts`. `ledger_list` with `block=...` and `include_snippet=true` returns a whole block with its newest snippets in one batched read. Needs command-scoped snippets to be good; see roadmap. |
+| Composer fed by history | `ledger_list` / `store.search` filtered by `cwd`, `block`, `host`, `exit`, `session` (and the other filters). Entries are already plain command strings. |
 | Session replay | A third kind, `event` lines (`pwd_changed`, `process_changed`, `ports_changed`, with `ts`, `session`, `block`) in `events/YYYY-MM-DD.jsonl`, merged with `command` records by `ts`. Not built; the format has room for it. |
 | Ports / listeners | Same `event` file; `terminal.ports_changed` carries the payload (DOCS + OBSERVED, below). |
 
@@ -207,7 +207,7 @@ Atuin is structured shell history with exit, duration, cwd, host, sync and an MC
 - Records are per command *line*, not per pipeline stage; `exit` is `$?`.
 - Snippets are per prompt: a prompt that returns before a long background job's output arrives gets a snippet of what was there.
 - `format` pulls the whole scrollback into a server-side blob each time (OBSERVED fine for ~40 KB; cost on a full 64 MiB scrollback is **unmeasured**).
-- Search reads every day file in the window on each call (30 days by default). `tests/smoke.sh` times a 40,000-record search; millions are not benchmarked. Retention (`retention_days` 365, `snippet_retention_days` 30, `max_snippets_per_day` 5000) is applied by `ledger_prune` and when the recorder starts; the recorder's bookkeeping is bounded (5000 remembered ids, 50 queued commands per pane).
+- Search reads every day file in the window on each call (30 days by default). `tests/smoke.sh` times a 40,000-record search; millions are not benchmarked. `store.find` and `store.snippet` check the raw JSON string field for the id (`id` / `cmd_id`) before decoding a line, so other rows (including snippet text with escaped newlines, quotes or backslashes) are skipped without decoding; an escaped field value is decoded for comparison, keeping `\u` spellings exact. `store.find` tries the hook id's timestamp day first but returns a match from the newest day file when ids repeat. `store.snippet` uses the command's day when known, otherwise the timestamp/id hint plus all snippet day files, with the newest write winning. Retention (`retention_days` 365, `snippet_retention_days` 30, `max_snippets_per_day` 5000) is applied by `ledger_prune` and when the recorder starts; the recorder's bookkeeping is bounded (5000 remembered ids, 50 queued commands per pane).
 - Top-level script code ran twice in one `rex do` process once during development. The cause is unknown and it was not seen again. The recorder keeps a module-level `running` guard per data directory, so a second registration in the same process returns without adding handlers.
 - One manual run lost a hook record for a command sent right after the recorder started. Two full smoke runs and the hook variants did not reproduce it, and the cause is unknown. Unproven candidates: the character-count cap bug (since fixed), or a hidden-line skip. Also listed in the README Limitations.
 - A snippet is matched to a command by prompt timing. The recorder keeps a queue per pane and marks snippets taken after other commands finished as `late`. An empty Enter emits no new report. A later real completion can still pick up a pending row whose own event was missed.
