@@ -811,5 +811,175 @@ end
   end
 -- END fifth audit.
 
+-- BEGIN issue 46: fast lookup and cwd/block/host/exit/include_snippet filters.
+do
+  local function full_row(id, cmd, ts, fields)
+    local rec = { v = 1, kind = "command", id = id, ts = ts or clock, dur_ms = 0, exit = 0,
+      cmd = cmd, cwd = "/", block = "b", host = "h" }
+    for k, v in pairs(fields or {}) do rec[k] = v end
+    return rex.json.encode(rec) .. "\n"
+  end
+  local function count_decodes(fn)
+    local real = rex.json.decode
+    local n = 0
+    rex.json.decode = function(line)
+      n = n + 1
+      return real(line)
+    end
+    local ok, a, b = pcall(fn)
+    rex.json.decode = real
+    assert(ok, tostring(a))
+    return n, a, b
+  end
+
+  -- find: a hook id's start_ms hints the day, but a midnight spillover lives
+  -- in the next day file; custom ids and \u escapes still match exactly.
+  local cfg = fresh("lookup")
+  local yday = store.day_of(os.time() - 86400)
+  local t = os.date("*t", os.time())
+  local yesterday_noon = os.time({ year = t.year, month = t.month, day = t.day - 1, hour = 12 })
+  local spill_id = "host.4242." .. (yesterday_noon * 1000)
+  write(store.path(cfg, "commands", yday),
+    full_row("custom-id", "echo custom", clock - 1000)
+    .. '{"v":1,"kind":"command","id":"host.\\u0031\\u0032\\u0033","ts":' .. (clock - 2000) .. ',"cmd":"echo escaped","cwd":"/"}\n')
+  write(store.path(cfg, "commands", today),
+    full_row(spill_id, "echo spill", clock) .. full_row("plain", "echo plain", clock - 500))
+  local rec = store.find(cfg, spill_id)
+  check("store: find follows a midnight spillover to the next day file", rec and rec.id == spill_id and rec.cmd == "echo spill", rec and rec.id)
+  rec = store.find(cfg, "host.123")
+  check("store: find matches an id spelled with \\u escapes", rec and rec.cmd == "echo escaped", rec and rec.cmd)
+  rec = store.find(cfg, "custom-id")
+  check("store: find matches a non-timestamp id", rec and rec.cmd == "echo custom", rec and rec.cmd)
+
+  -- A duplicate id in a newer day file still wins over the hinted older day.
+  local dcfg = fresh("lookup-duplicate")
+  local dup_ms = os.time({ year = 2025, month = 1, day = 15, hour = 12 }) * 1000
+  local dup_id = "host.9." .. dup_ms
+  write(store.path(dcfg, "commands", "2025-01-15"), full_row(dup_id, "echo old", clock - 1000))
+  write(store.path(dcfg, "commands", "2025-01-16"), full_row(dup_id, "echo newer", clock))
+  rec = store.find(dcfg, dup_id)
+  check("store: find still returns the newest day's duplicate id", rec and rec.cmd == "echo newer", rec and rec.cmd)
+
+  local pcfg = fresh("lookup-prefilter")
+  local plines = {}
+  for i = 1, 20 do plines[i] = full_row("other" .. i, "echo " .. i, clock - i) end
+  plines[#plines + 1] = full_row("needle-id", "echo needle", clock)
+  write(store.path(pcfg, "commands", today), table.concat(plines))
+  local n
+  n, rec = count_decodes(function() return store.find(pcfg, "needle-id") end)
+  check("store: find decodes only the line whose raw JSON can match", rec and rec.id == "needle-id" and n == 1, n)
+
+  -- snippet: same exact pre-filter even when realistic text holds escaped
+  -- newlines/quotes/backslashes, newest text row wins, day hint works when
+  -- _day is absent, and a \u-escaped cmd_id still matches.
+  local scfg = fresh("lookup-snippet")
+  local slines = {}
+  for i = 1, 20 do
+    slines[i] = rex.json.encode({ v = 1, kind = "snippet", cmd_id = "other" .. i, ts = clock,
+      text = "$ printf 'out " .. i .. "\n\"quoted\" \\ path\n'" }) .. "\n"
+  end
+  slines[#slines + 1] = rex.json.encode({ v = 1, kind = "snippet", cmd_id = "cmd-needle", ts = clock, text = "old\nline" }) .. "\n"
+  slines[#slines + 1] = rex.json.encode({ v = 1, kind = "snippet", cmd_id = "cmd-needle", ts = clock + 1, text = "new\nline" }) .. "\n"
+  write(store.path(scfg, "snippets", today), table.concat(slines))
+  local snip
+  n, snip = count_decodes(function() return store.snippet(scfg, { id = "cmd-needle", _day = today }) end)
+  check("store: snippet decodes only matching lines and keeps the newest", snip and snip.text == "new\nline" and n == 2, n)
+  snip = store.snippet(scfg, { id = "cmd-needle", ts = os.time() * 1000 })
+  check("store: snippet uses the timestamp to find the day when _day is missing", snip and snip.text == "new\nline", snip and snip.text)
+
+  local mcfg = fresh("lookup-snippet-days")
+  local hint_ms = os.time({ year = 2025, month = 1, day = 15, hour = 12 }) * 1000
+  write(store.path(mcfg, "snippets", "2025-01-15"),
+    rex.json.encode({ v = 1, kind = "snippet", cmd_id = "long-cmd", ts = hint_ms, text = "day0" }) .. "\n")
+  write(store.path(mcfg, "snippets", "2025-01-16"),
+    rex.json.encode({ v = 1, kind = "snippet", cmd_id = "long-cmd", ts = hint_ms + 86400000, text = "day1" }) .. "\n")
+  write(store.path(mcfg, "snippets", "2025-01-18"),
+    rex.json.encode({ v = 1, kind = "snippet", cmd_id = "long-cmd", ts = hint_ms + 3 * 86400000, text = "day3" }) .. "\n")
+  snip = store.snippet(mcfg, { id = "long-cmd", ts = hint_ms })
+  check("store: snippet falls back to every day and keeps the newest across days", snip and snip.text == "day3", snip and snip.text)
+
+  local ecfg = fresh("lookup-snippet-escape")
+  write(store.path(ecfg, "snippets", today),
+    '{"v":1,"kind":"snippet","cmd_id":"cmd\\u002de","ts":' .. clock .. ',"text":"escaped"}\n')
+  snip = store.snippet(ecfg, { id = "cmd-e", _day = today })
+  check("store: snippet matches a cmd_id spelled with \\u escapes", snip and snip.text == "escaped", snip and snip.text)
+
+  local acfg = fresh("filters")
+  local path = store.path(acfg, "commands", today)
+  write(path,
+    full_row("f1", "echo one", clock, { cwd = "/work", block = "b1", host = "alpha", exit = 0 })
+    .. full_row("f2", "echo two", clock - 1000, { cwd = "/work/sub", block = "b2", host = "beta", exit = 1 })
+    .. full_row("f3", "echo three", clock - 2000, { cwd = "/home", block = "b1", host = "alpha", exit = 2 })
+    .. full_row("f4", "echo four", clock - 3000, { cwd = "/work", block = "b3", host = "beta", exit = 1 })
+    .. "\n"
+    .. rex.json.encode({ v = 1, kind = "command", id = "f5", ts = clock - 4000, dur_ms = 0,
+      cmd = "echo no exit", cwd = "/elsewhere", block = "b4", host = "gamma" }) .. "\n")
+  local function got(filter) return ids((store.search(acfg, filter))) end
+  check("store: cwd filter is exact", got({ cwd = "/work" }) == "f1,f4", got({ cwd = "/work" }))
+  check("store: block filter is exact", got({ block = "b2" }) == "f2", got({ block = "b2" }))
+  check("store: host filter is exact", got({ host = "alpha" }) == "f1,f3", got({ host = "alpha" }))
+  check("store: exit filter matches one code", got({ exit = 1 }) == "f2,f4", got({ exit = 1 }))
+  check("store: exit filter does not match a missing exit field", got({ exit = 0 }) == "f1", got({ exit = 0 }))
+  check("store: new filters combine with AND", got({ cwd = "/work", exit = 1 }) == "f4", got({ cwd = "/work", exit = 1 }))
+  check("store: empty string filters are ignored", got({ cwd = "", block = "", host = "" }) == "f1,f2,f3,f4,f5", got({ cwd = "" }))
+
+  local spath = store.path(acfg, "snippets", today)
+  write(spath,
+    rex.json.encode({ v = 1, kind = "snippet", cmd_id = "f1", ts = clock, text = "old one" }) .. "\n"
+    .. rex.json.encode({ v = 1, kind = "snippet", cmd_id = "f1", ts = clock + 1, text = "new one" }) .. "\n"
+    .. rex.json.encode({ v = 1, kind = "snippet", cmd_id = "f2", ts = clock + 2, text = "two out" }) .. "\n"
+    .. rex.json.encode({ v = 1, kind = "snippet", cmd_id = "f4", ts = clock + 3 }) .. "\n")
+
+  local actions = require("rex_ledger.actions")
+  actions.define(acfg)
+  local function invoke(args)
+    local ok, res, err = pcall(rex.invoke, "ledger_list", args)
+    if not ok then return nil, tostring(res) end
+    return res, err
+  end
+  local function listed(args)
+    local res, err = invoke(args)
+    if not res then return "error: " .. tostring(err) end
+    return ids(res.entries)
+  end
+  check("actions: ledger_list cwd filter", listed({ cwd = "/work" }) == "f1,f4", listed({ cwd = "/work" }))
+  check("actions: ledger_list block filter", listed({ block = "b2" }) == "f2", listed({ block = "b2" }))
+  check("actions: ledger_list host filter", listed({ host = "alpha" }) == "f1,f3", listed({ host = "alpha" }))
+  check("actions: ledger_list exit filter", listed({ exit = 1 }) == "f2,f4", listed({ exit = 1 }))
+  local res, err = invoke({ exit = 1.5 })
+  check("actions: a fractional exit is refused", res == nil and tostring(err):find("exit must be a whole number", 1, true), err)
+  res = invoke({})
+  check("actions: include_snippet defaults off", res and res.entries[1] and res.entries[1].snippet == nil, res and res.entries[1] and res.entries[1].snippet)
+
+  local opens, real_open = 0, io.open
+  rawset(io, "open", function(p, m)
+    if p == spath then opens = opens + 1 end
+    return real_open(p, m)
+  end)
+  local ok, batched = pcall(rex.invoke, "ledger_list", { include_snippet = true })
+  rawset(io, "open", real_open)
+  check("actions: include_snippet reads each snippet day file once", ok and batched and opens == 1, ok and opens or batched)
+  local byid = {}
+  for _, e in ipairs(batched and batched.entries or {}) do byid[e.id] = e end
+  check("actions: include_snippet joins the newest snippet record",
+    byid.f1 and byid.f1.snippet and byid.f1.snippet.text == "new one" and byid.f1.snippet.cmd_id == "f1" and byid.f1.snippet._day == nil,
+    byid.f1 and byid.f1.snippet and byid.f1.snippet.text)
+  check("actions: include_snippet skips missing and text-less snippets",
+    byid.f2 and byid.f2.snippet and byid.f2.snippet.text == "two out"
+      and byid.f3 and byid.f3.snippet == nil and byid.f4 and byid.f4.snippet == nil,
+    (byid.f2 and byid.f2.snippet and byid.f2.snippet.text) or "missing f2 snippet")
+
+  local real_pick, picked = rex.ui.pick, nil
+  rex.ui.pick = function(opts)
+    picked = opts
+    return nil, "cancelled"
+  end
+  ok, err = pcall(rex.invoke, "ledger_search", { cwd = "/work", exit = 1 })
+  rex.ui.pick = real_pick
+  check("actions: ledger_search passes the new filters to the picker",
+    ok and picked and #picked.items == 1 and picked.items[1].id == "f4", tostring(err))
+end
+-- END issue 46.
+
 print(state.failures == 0 and "ALL PASSED" or (state.failures .. " FAILED"))
 if state.failures > 0 then rex.stop(1) end

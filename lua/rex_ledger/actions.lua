@@ -21,9 +21,18 @@ local FILTER_ARGS = {
   limit = "integer?", -- most entries to return
   failed = "boolean?", -- only commands that exited non-zero
   actor = "string?", -- "human" or "agent"
+  cwd = "string?", -- exact directory after the command ran
+  block = "string?", -- exact Rex block id
+  host = "string?", -- exact host name
+  exit = "integer?", -- exact exit code
   here = "boolean?", -- only commands recorded in this session
   unique = "boolean?", -- collapse identical command+directory pairs (default true)
 }
+
+-- ledger_list also joins the recorded output snippet for each entry.
+local LIST_ARGS = {}
+for k, v in pairs(FILTER_ARGS) do LIST_ARGS[k] = v end
+LIST_ARGS.include_snippet = "boolean?"
 
 -- block_ids returns the set of block ids in a session, or nil and an error.
 -- session.list_blocks and focus_block answer 409 "stream is not attached" for
@@ -55,6 +64,7 @@ local function filter_from(ctx, args)
   if args.actor and args.actor ~= "human" and args.actor ~= "agent" then
     error('actor must be "human" or "agent"', 0)
   end
+  if args.exit ~= nil and args.exit ~= math.floor(args.exit) then error("exit must be a whole number", 0) end
   local session, blocks
   if args.here then
     session = ctx.session_id
@@ -71,6 +81,10 @@ local function filter_from(ctx, args)
     limit = args.limit,
     failed = args.failed,
     actor = args.actor,
+    cwd = args.cwd,
+    block = args.block,
+    host = args.host,
+    exit = args.exit,
     session = session,
     blocks = blocks,
     unique = unique,
@@ -472,13 +486,19 @@ function M.define(cfg)
     name = "ledger_list",
     title = "Ledger: List Commands (JSON)",
     category = "Ledger",
-    description = "Print matching ledger entries as JSON. No prompt; meant for scripts and tests.",
-    args = FILTER_ARGS,
+    description = "Print matching ledger entries as JSON. No prompt; meant for scripts and tests. include_snippet=true joins each entry's newest snippet.",
+    args = LIST_ARGS,
     run = function(ctx, args)
       local out = {}
       local records, skipped = store.search(active_cfg, filter_from(ctx, args))
+      local snippets = args.include_snippet and store.snippets(active_cfg, records) or nil
       for _, r in ipairs(records) do
         r._day = nil
+        if snippets and snippets[r.id] then
+          local snip = snippets[r.id]
+          snip._day = nil
+          r.snippet = snip
+        end
         out[#out + 1] = r
       end
       if skipped > 0 then

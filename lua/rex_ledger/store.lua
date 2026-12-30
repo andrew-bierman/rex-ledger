@@ -129,8 +129,8 @@ local function contains(hay, needle) return hay:lower():find(needle, 1, true) ~=
 -- search returns command records, newest first, and the number of unreadable
 -- lines it skipped in the day files it read.
 -- filter: query (substring of command or cwd), days, limit, failed, actor,
--- session (plus blocks, a set of block ids that also count as that session),
--- unique (keep only the newest of identical command+cwd).
+-- cwd, block, host, exit, session (plus blocks, a set of block ids that also
+-- count as that session), unique (keep only the newest of identical command+cwd).
 function M.search(cfg, filter)
   filter = filter or {}
   local days = filter.days or cfg.days
@@ -169,6 +169,10 @@ function M.search(cfg, filter)
       local keep = r.kind == "command" and type(r.cmd) == "string" and (r.ts or 0) >= since
       if keep and filter.failed and (r.exit or 0) == 0 then keep = false end
       if keep and filter.actor and r.actor ~= filter.actor then keep = false end
+      if keep and filter.cwd and filter.cwd ~= "" and r.cwd ~= filter.cwd then keep = false end
+      if keep and filter.block and filter.block ~= "" and r.block ~= filter.block then keep = false end
+      if keep and filter.host and filter.host ~= "" and r.host ~= filter.host then keep = false end
+      if keep and filter.exit ~= nil and r.exit ~= filter.exit then keep = false end
       if keep and filter.session and r.session ~= filter.session
         and not (filter.blocks and r.block and filter.blocks[r.block]) then keep = false end
       if keep and query and not (contains(r.cmd, query) or contains(r.cwd or "", query)) then keep = false end
@@ -183,13 +187,127 @@ function M.search(cfg, filter)
   return out, skipped
 end
 
--- find returns the command record with this id, however old, or nil.
+-- raw_field returns the raw JSON string between the quotes of field `key`
+-- (without decoding escapes), true when the key was found, or nil and false
+-- when the line does not have the key in the plain form this store writes.
+-- Escaped quotes and backslashes inside other fields (snippet text is full of
+-- them) do not look like keys once their quotes are escaped.
+local function raw_field(line, key)
+  local marker = '"' .. key .. '"'
+  local at = 1
+  while true do
+    local pos = line:find(marker, at, true)
+    if not pos then return nil, false end
+    local i = pos + #marker
+    while line:sub(i, i):match("%s") do i = i + 1 end
+    if line:sub(i, i) == ":" then
+      i = i + 1
+      while line:sub(i, i):match("%s") do i = i + 1 end
+      if line:sub(i, i) ~= '"' then return nil, true end
+      local j = i + 1
+      while j <= #line do
+        local c = line:sub(j, j)
+        if c == "\\" then
+          j = j + 2
+        elseif c == '"' then
+          return line:sub(i + 1, j - 1), true
+        else
+          j = j + 1
+        end
+      end
+      return nil, true
+    end
+    at = pos + #marker
+  end
+end
+
+-- field_matches checks whether the raw value of `key` could equal `needle`.
+-- If the raw value itself has escapes, only that string token is decoded so
+-- \uXXXX and \" spellings still match exactly. A line without the key in a
+-- plain shape falls back to decoding the whole line.
+local function field_matches(line, key, needle)
+  local raw, found = raw_field(line, key)
+  if not found then return true end
+  if raw == nil then return false end
+  if raw == needle then return true end
+  if raw:find("\\", 1, true) then
+    local ok, value = pcall(rex.json.decode, '"' .. raw .. '"')
+    return ok and value == needle
+  end
+  return false
+end
+
+-- scan_file decodes only lines whose raw `key` string could equal needle and
+-- hands each record to fn. fn returns a result to stop the scan, or nil to
+-- keep going.
+local function scan_file(path, day, key, needle, fn)
+  local f = io.open(path, "r")
+  if not f then return nil end
+  local data = f:read("*a") or ""
+  f:close()
+  for line in lines(data) do
+    if not needle or field_matches(line, key, needle) then
+      local rec = decode(line)
+      if rec then
+        rec._day = day
+        local got = fn(rec)
+        if got then return got end
+      end
+    end
+  end
+  return nil
+end
+
+-- shift_day moves a YYYY-MM-DD day by delta days. Noon avoids DST edges.
+local function shift_day(day, delta)
+  local y, m, d = day:match("^(%d+)%-(%d+)%-(%d+)$")
+  if not y then return nil end
+  return day_of(os.time({ year = tonumber(y), month = tonumber(m), day = tonumber(d) + delta, hour = 12 }))
+end
+
+-- id_day_hint reads the start_ms in a hook id (host.shellpid.start_ms). The
+-- day file holds the command's completion day, which can be the next day after
+-- a midnight spillover, so this is only an ordering hint; find and snippet
+-- still fall back to every day for custom ids and long-running commands.
+local function id_day_hint(id)
+  if type(id) ~= "string" then return nil end
+  local ms = id:match("%.(%d+)$")
+  if not ms or #ms < 12 or #ms > 17 then return nil end
+  local n = tonumber(ms)
+  if not n then return nil end
+  local ok, day = pcall(day_of, math.floor(n / 1000))
+  return ok and day or nil
+end
+
+-- find returns the command record with this id, however old, or nil. The hook
+-- id's timestamp hints which day file to try first, but a match in a newer day
+-- file still wins when an id was duplicated across days.
 function M.find(cfg, id)
+  local needle = type(id) == "string" and id or nil
   local days = M.list_days(cfg, "commands")
   table.sort(days, function(a, b) return a > b end)
-  for _, day in ipairs(days) do
-    for _, r in ipairs(read_file(M.path(cfg, "commands", day), day)) do
+  local function scan_day(day)
+    return scan_file(M.path(cfg, "commands", day), day, "id", needle, function(r)
       if r.kind == "command" and r.id == id and type(r.cmd) == "string" then return r end
+    end)
+  end
+  local hint = id_day_hint(id)
+  if hint then
+    local rec = scan_day(hint)
+    if rec then
+      for _, day in ipairs(days) do
+        if day > hint then
+          local newer = scan_day(day)
+          if newer then return newer end
+        end
+      end
+      return rec
+    end
+  end
+  for _, day in ipairs(days) do
+    if day ~= hint then
+      local rec = scan_day(day)
+      if rec then return rec end
     end
   end
   return nil
@@ -197,10 +315,76 @@ end
 
 -- snippet returns the newest snippet record written for a command record. A row
 -- without a text (a hand edit) is none: the output action could not show it.
+-- With a command day only that day is read; without one the timestamp hint and
+-- every snippet day file are read oldest first so the newest write wins.
 function M.snippet(cfg, rec)
+  local days, seen = {}, {}
+  local function add(day)
+    if day and not seen[day] then
+      seen[day] = true
+      days[#days + 1] = day
+    end
+  end
+  if rec._day then
+    add(rec._day)
+  else
+    local hint
+    if type(rec.ts) == "number" then
+      local ok, day = pcall(day_of, math.floor(rec.ts / 1000))
+      if ok then hint = day end
+    end
+    hint = hint or id_day_hint(rec.id)
+    if hint then
+      add(hint)
+      add(shift_day(hint, 1))
+      add(shift_day(hint, -1))
+    end
+    for _, day in ipairs(M.list_days(cfg, "snippets")) do add(day) end
+    table.sort(days)
+  end
+  local needle = type(rec.id) == "string" and rec.id or nil
   local found
-  for _, s in ipairs(read_file(M.path(cfg, "snippets", rec._day), rec._day)) do
-    if s.kind == "snippet" and s.cmd_id == rec.id and type(s.text) == "string" then found = s end
+  for _, day in ipairs(days) do
+    scan_file(M.path(cfg, "snippets", day), day, "cmd_id", needle, function(s)
+      if s.kind == "snippet" and s.cmd_id == rec.id and type(s.text) == "string" then found = s end
+    end)
+  end
+  return found
+end
+
+-- snippets returns the newest snippet record for each record in records, by
+-- id, reading each snippet day file at most once. Used by ledger_list to add
+-- snippets to a whole page of commands without rescanning the file per row.
+function M.snippets(cfg, records)
+  local by_day = {}
+  local missing = {}
+  for _, rec in ipairs(records) do
+    if rec.id and rec._day then
+      by_day[rec._day] = by_day[rec._day] or {}
+      by_day[rec._day][rec.id] = true
+    elseif rec.id then
+      missing[#missing + 1] = rec
+    end
+  end
+  local found = {}
+  for day, ids in pairs(by_day) do
+    local path = M.path(cfg, "snippets", day)
+    local f = io.open(path, "r")
+    if f then
+      local data = f:read("*a") or ""
+      f:close()
+      for line in lines(data) do
+        local s = decode(line)
+        if s and s.kind == "snippet" and type(s.text) == "string" and ids[s.cmd_id] then
+          s._day = day
+          found[s.cmd_id] = s
+        end
+      end
+    end
+  end
+  for _, rec in ipairs(missing) do
+    local s = M.snippet(cfg, rec)
+    if s then found[rec.id] = s end
   end
   return found
 end

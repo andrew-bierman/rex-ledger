@@ -26,15 +26,15 @@ Run from the palette (category "Ledger"), a key, or `rex do NAME k=v`.
 
 | Action | Arguments | What it does |
 | --- | --- | --- |
-| `ledger_search` | `query`, `days`, `limit`, `failed`, `actor`, `here`, `unique` | Palette picker of recorded commands, newest first. Pick one, then put it on this pane's prompt, run it here (with a confirmation), jump to its pane or show its output. |
-| `ledger_list` | same filters | Matching entries as JSON, plus `skipped` (unreadable lines). No prompt. |
+| `ledger_search` | `query`, `days`, `limit`, `failed`, `actor`, `cwd`, `block`, `host`, `exit`, `here`, `unique` | Palette picker of recorded commands, newest first. Pick one, then put it on this pane's prompt, run it here (with a confirmation), jump to its pane or show its output. |
+| `ledger_list` | same filters, plus `include_snippet?` | Matching entries as JSON, plus `skipped` (unreadable lines). `include_snippet=true` adds each entry's newest snippet record under `snippet`. No prompt. |
 | `ledger_rerun` | `id`, `enter?`, `confirm?`, `block?`, `force?` | Types the command into a pane without running it. `enter=true` also presses Enter after a confirmation. |
 | `ledger_jump` | `id` | Focuses the pane the command ran in. For a pane in another session the result has `other_session: true`: switch to that session to see it. |
 | `ledger_output` | `id`, `view?` | Returns the recorded snippet. `view=true` opens it in a pager window. |
 | `ledger_forget` | `id?`, `query?`, `before_days?`, `all?`, `confirm?` | Deletes matching entries, their snippets and any output file `view=true` wrote, after a count and a confirmation. |
 | `ledger_prune` | none | Deletes day files older than the retention settings. |
 
-Filters: `query` matches the command or directory, case-insensitively. `failed=true` keeps non-zero exits. `actor` is `human` or `agent`. `here=true` keeps the current session (Rex does not tell a shell its session, so commands from panes that are closed by now are left out). `limit` and `days` must be 1 or more. `unique` (default true) collapses identical command and directory pairs, keeping the newest.
+Filters: `query` matches the command or directory, case-insensitively. `failed=true` keeps non-zero exits. `actor` is `human` or `agent`. `cwd`, `block` and `host` match those fields exactly, and `exit` matches one exit code exactly. `here=true` keeps the current session (Rex does not tell a shell its session, so commands from panes that are closed by now are left out). `limit` and `days` must be 1 or more. `unique` (default true) collapses identical command and directory pairs, keeping the newest. Filters combine with AND. `include_snippet=true` on `ledger_list` reads each day's snippet file once and joins the newest snippet with text for each entry; entries without one have no `snippet` field.
 
 ### Re-running a command
 
