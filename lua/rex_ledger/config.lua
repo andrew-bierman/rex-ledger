@@ -79,8 +79,9 @@ function M.defaults()
     -- Env: REX_LEDGER_IGNORE_CMDS (space separated), REX_LEDGER_IGNORE_DIRS (colon separated).
     ignore_cmds = split(env("REX_LEDGER_IGNORE_CMDS"), "%s"),
     ignore_dirs = split(env("REX_LEDGER_IGNORE_DIRS"), ":"),
-    -- Retention, applied by the ledger_prune action and when the recorder
-    -- starts. Day files older than this are deleted. 0 keeps everything.
+    -- Retention, applied by the ledger_prune action, when the recorder starts
+    -- and at the first prompt of each new day while it runs. Day files older
+    -- than this are deleted. 0 keeps everything.
     -- Env: REX_LEDGER_RETENTION_DAYS, REX_LEDGER_SNIPPET_RETENTION_DAYS.
     retention_days = env_number("REX_LEDGER_RETENTION_DAYS", 365, 0),
     snippet_retention_days = env_number("REX_LEDGER_SNIPPET_RETENTION_DAYS", 30, 0),
