@@ -357,13 +357,13 @@ end
 -- snippets to a whole page of commands without rescanning the file per row.
 function M.snippets(cfg, records)
   local by_day = {}
-  local missing = {}
+  local unfiled = {}
   for _, rec in ipairs(records) do
     if rec.id and rec._day then
       by_day[rec._day] = by_day[rec._day] or {}
       by_day[rec._day][rec.id] = true
     elseif rec.id then
-      missing[#missing + 1] = rec
+      unfiled[#unfiled + 1] = rec
     end
   end
   local found = {}
@@ -382,7 +382,7 @@ function M.snippets(cfg, records)
       end
     end
   end
-  for _, rec in ipairs(missing) do
+  for _, rec in ipairs(unfiled) do
     local s = M.snippet(cfg, rec)
     if s then found[rec.id] = s end
   end
