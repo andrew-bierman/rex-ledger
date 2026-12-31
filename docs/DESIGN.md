@@ -221,5 +221,5 @@ None of this ships. It is a list of ideas, not features.
 2. `events/` kind for replay (`pwd_changed`, `process_changed`, `ports_changed`) and a replay view on top.
 3. Command-block view and a composer that reads `ledger_list`. Neither has a Lua UI surface today (Rex has no panel API), so they wait for one or for a block plugin protocol.
 4. Atuin importer (read-only, sqlite3 sidecar) and `author_kind` lookup.
-5. A wrapper (`rex-ledger-run`) or an agent-tool hook so commands run by agents in non-interactive shells are recorded too.
+5. A wrapper (`rex-ledger-run`) or an agent-tool hook so commands run by agents in non-interactive shells are recorded too. Built as `bin/rex-ledger-run` (see `tests/wrapper.sh`); the agent-tool hook is not built.
 6. Scheduled pruning (today: `ledger_prune` and recorder start) and an SQLite/FTS index.

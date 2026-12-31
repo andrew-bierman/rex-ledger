@@ -12,6 +12,9 @@
 # TESTED. Needs bash >= 5.0 (EPOCHREALTIME) or zsh; any other shell prints one
 # line to stderr and records nothing.
 #
+# Sourced with __RL_LIB_ONLY=1 by bin/rex-ledger-run, which calls __rl_record
+# directly instead of installing the prompt traps below.
+#
 # SECRETS: command lines are redacted before they are written (best effort, see
 # README "Secrets and privacy"). Lines you hid from history (leading space with
 # HISTCONTROL=ignorespace, ignoredups) are NOT recorded.
@@ -32,7 +35,12 @@
 #   REX_LEDGER_OSC7         set to 0 to stop printing OSC 7 (see below)
 
 [ -n "${__RL_LOADED-}" ] && return 0
-case $- in *i*) ;; *) return 0 ;; esac # interactive shells only
+# __RL_LIB_ONLY=1: sourced by bin/rex-ledger-run, which runs one command
+# itself and calls __rl_record. No interactive shell, no traps: the library
+# functions below are all it needs.
+if [ -z "${__RL_LIB_ONLY-}" ]; then
+  case $- in *i*) ;; *) return 0 ;; esac # interactive shells only
+fi
 if [ -z "${BASH_VERSION-}${ZSH_VERSION-}" ]; then
   echo "rex-ledger: unsupported shell (needs bash 5+ or zsh); hook not loaded" >&2
   return 0
@@ -491,7 +499,7 @@ __rl_tail_ok=
 # __rl_record EXIT: append the finished command to today's file.
 __rl_record() {
   local rc=$1 end dur day cmd trunc=false id cwd user line file cap t
-  local j_cmd j_cwd j_host j_user j_tty j_sess j_block j_src j_id host tty sess block
+  local j_cmd j_cwd j_host j_user j_tty j_sess j_block j_src j_id j_shell host tty sess block
   __rl_now
   end=$REPLY
   dur=$((end - __rl_start))
@@ -519,6 +527,11 @@ __rl_record() {
   __rl_str "$block"; j_block=$REPLY
   __rl_str "$__rl_actor_src"; j_src=$REPLY
   __rl_str "$id"; j_id=$REPLY
+  # The wrapper may name the shell the command ran under (--shell); the
+  # hook itself always records its own shell.
+  local shell_label=${__RL_SHELL_LABEL:-$__RL_SHELL}
+  __rl_cut "$shell_label" 128; shell_label=$REPLY
+  __rl_str "$shell_label"; j_shell=$REPLY
   if [ "$__RL_SHELL" = zsh ]; then
     strftime -s day %Y-%m-%d $((end / 1000))
   else
@@ -532,9 +545,9 @@ __rl_record() {
     t=$trunc
     [ -n "$__rl_cut_hit" ] && t=true
     __rl_str "$REPLY"; j_cmd=$REPLY
-    printf -v line '{"v":1,"kind":"command","id":%s,"ts":%d,"dur_ms":%d,"exit":%d,"cmd":%s,"trunc":%s,"cwd":%s,"host":%s,"user":%s,"shell":"%s","pid":%d,"tty":%s,"session":%s,"block":%s,"actor":"%s","actor_src":%s}' \
+    printf -v line '{"v":1,"kind":"command","id":%s,"ts":%d,"dur_ms":%d,"exit":%d,"cmd":%s,"trunc":%s,"cwd":%s,"host":%s,"user":%s,"shell":%s,"pid":%d,"tty":%s,"session":%s,"block":%s,"actor":"%s","actor_src":%s}' \
       "$j_id" "$__rl_start" "$dur" "$rc" "$j_cmd" "$t" "$j_cwd" "$j_host" "$j_user" \
-      "$__RL_SHELL" "$$" "$j_tty" "$j_sess" "$j_block" "$__rl_actor_v" "$j_src"
+      "$j_shell" "$$" "$j_tty" "$j_sess" "$j_block" "$__rl_actor_v" "$j_src"
     __rl_bytes "$line"
     [ "$REPLY" -le 4000 ] && break
     cap=$((cap * 3 / 4))
@@ -633,6 +646,9 @@ __rl_precmd() {
   return "$ret"
 }
 
+# Library mode installs no traps: the caller runs the command and records
+# it with __rl_record itself.
+if [ -z "${__RL_LIB_ONLY-}" ]; then
 if [ "$__RL_SHELL" = zsh ]; then
   # zsh hands the command line to preexec as $1.
   typeset -ga preexec_functions precmd_functions # unset ones break nounset
@@ -760,4 +776,5 @@ else
     # Newlines, not ";": the user's value may already end in one.
     PROMPT_COMMAND=$'__rl_precmd\n'${PROMPT_COMMAND-}$'\n__rl_prompt_end'
   fi
+fi
 fi

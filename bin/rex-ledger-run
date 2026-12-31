@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+# rex-ledger-run: run one command and record it to the JSONL ledger, for
+# non-interactive shells (coding agents, scripts) that never source
+# hooks/ledger.sh. It shares that hook's redaction, ignore lists, UTF-8
+# sanitization, 4000-byte cap, atomic append and 700/600 permissions by
+# sourcing it in library mode (__RL_LIB_ONLY=1) and calling __rl_record.
+#
+#   rex-ledger-run [--actor human|agent] [--cwd DIR] [--shell NAME]
+#                  [--no-redact] COMMAND [ARGS...]
+#   rex-ledger-run [--actor human|agent] [--cwd DIR] [--shell NAME]
+#                  [--no-redact] -c COMMAND [ARGS...]
+#
+# The child's stdin, stdout and stderr pass through untouched and its
+# exact exit status is returned. The command is recorded after it exits,
+# with the directory it started in, its exit code and duration, and the
+# actor from --actor (or REX_LEDGER_ACTOR / the agent env vars, as the
+# hook does). Secrets are redacted unless --no-redact is given.
+set -u
+
+usage() {
+  cat <<'EOF' >&2
+usage: rex-ledger-run [--actor human|agent] [--cwd DIR] [--shell NAME]
+                      [--no-redact] COMMAND [ARGS...]
+       rex-ledger-run [--actor human|agent] [--cwd DIR] [--shell NAME]
+                      [--no-redact] -c COMMAND [ARGS...]
+EOF
+}
+
+die_usage() { echo "rex-ledger-run: $1" >&2; usage; exit 2; }
+
+mode=argv
+cmd_str=
+actor=
+actor_given=0
+cwd=
+shell_label=
+no_redact=0
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    --) shift; break ;;
+    -h | --help) usage; exit 0 ;;
+    -c)
+      [ $# -ge 2 ] || die_usage "missing argument for -c"
+      mode=c; cmd_str=$2; shift 2; break ;;
+    --actor)
+      [ $# -ge 2 ] || die_usage "missing argument for --actor"
+      actor=$2; actor_given=1; shift 2 ;;
+    --actor=*) actor=${1#--actor=}; actor_given=1; shift ;;
+    --cwd)
+      [ $# -ge 2 ] || die_usage "missing argument for --cwd"
+      cwd=$2; shift 2 ;;
+    --cwd=*) cwd=${1#--cwd=}; shift ;;
+    --shell)
+      [ $# -ge 2 ] || die_usage "missing argument for --shell"
+      shell_label=$2; shift 2 ;;
+    --shell=*) shell_label=${1#--shell=}; shift ;;
+    --no-redact) no_redact=1; shift ;;
+    --*) die_usage "unknown option: $1" ;;
+    *) break ;;
+  esac
+done
+
+if [ "$actor_given" = 1 ]; then
+  case $actor in human | agent) ;; *) die_usage "--actor must be human or agent" ;; esac
+fi
+if [ "$mode" = c ]; then
+  [ -n "$cmd_str" ] || die_usage "-c needs a command string"
+else
+  [ $# -gt 0 ] || { usage; exit 2; }
+fi
+
+# Resolve the hook next to this script, following a symlink in $0 (the
+# natural PATH install): a symlink in another directory, or a chain of them.
+script_path=${BASH_SOURCE[0]}
+while [ -L "$script_path" ]; do
+  link=$(command readlink -- "$script_path") || exit 2
+  case $link in /*) script_path=$link ;; *) script_path=$(dirname -- "$script_path")/$link ;; esac
+done
+script_dir=$(cd -- "$(dirname -- "$script_path")" && pwd -P) || exit 2
+hook=$script_dir/../hooks/ledger.sh
+[ -f "$hook" ] || { echo "rex-ledger-run: hooks/ledger.sh not found next to $0" >&2; exit 2; }
+
+[ -n "$actor" ] && export REX_LEDGER_ACTOR=$actor
+[ "$no_redact" = 1 ] && export REX_LEDGER_REDACT=0
+
+__RL_LIB_ONLY=1
+# shellcheck disable=SC1090
+source "$hook" || exit 2
+unset __RL_LIB_ONLY
+
+[ -n "$shell_label" ] && __RL_SHELL_LABEL=$shell_label
+
+if [ -n "$cwd" ]; then
+  cd -- "$cwd" || { echo "rex-ledger-run: cannot change to $cwd" >&2; exit 2; }
+fi
+
+if [ "$mode" = c ]; then
+  display=$cmd_str
+else
+  # Build the recorded command line from the argv, shell-quoted.
+  display=
+  for arg in "$@"; do
+    q=$(printf '%q' "$arg")
+    [ -n "$display" ] && display+=" $q" || display=$q
+  done
+fi
+
+if declare -F __rl_record >/dev/null; then
+  __rl_now
+  __rl_start=$REPLY
+  __rl_start_pwd=$PWD
+  __rl_cmd=$display
+fi
+
+if [ "$mode" = c ]; then
+  bash -c "$cmd_str" rex-ledger-run "$@"
+else
+  # A subshell: a builtin child (exit, exec, cd) must not end the wrapper
+  # before __rl_record runs.
+  ( "$@" )
+fi
+rc=$?
+
+if declare -F __rl_record >/dev/null; then
+  __rl_record "$rc" 2>/dev/null || :
+fi
+exit "$rc"

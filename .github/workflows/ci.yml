@@ -37,6 +37,8 @@ jobs:
           test_home=$(mktemp -d "$RUNNER_TEMP/rex-ledger.XXXXXXXX")
           env -i HOME="$test_home" PATH="$PATH" bash -es <<'BASH'
           bash -n hooks/ledger.sh
+          bash -n bin/rex-ledger-run
+          bash -n tests/wrapper.sh
           bash -n tests/smoke.sh
           bash -n tests/e2e_rex.sh
           bash -n scripts/e2e
@@ -45,6 +47,7 @@ jobs:
           bash -n tests/store-e2e.sh
           bash -n tests/import-e2e.sh
           bash tests/hook.sh
+          bash tests/wrapper.sh
           bash tests/install.sh
           BASH
       - name: Install verified Rex 1.0.1 (API 31)
