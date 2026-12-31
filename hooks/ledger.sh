@@ -499,7 +499,7 @@ __rl_tail_ok=
 # __rl_record EXIT: append the finished command to today's file.
 __rl_record() {
   local rc=$1 end dur day cmd trunc=false id cwd user line file cap t
-  local j_cmd j_cwd j_host j_user j_tty j_sess j_block j_src j_id host tty sess block
+  local j_cmd j_cwd j_host j_user j_tty j_sess j_block j_src j_id j_shell host tty sess block
   __rl_now
   end=$REPLY
   dur=$((end - __rl_start))
@@ -530,6 +530,8 @@ __rl_record() {
   # The wrapper may name the shell the command ran under (--shell); the
   # hook itself always records its own shell.
   local shell_label=${__RL_SHELL_LABEL:-$__RL_SHELL}
+  __rl_cut "$shell_label" 128; shell_label=$REPLY
+  __rl_str "$shell_label"; j_shell=$REPLY
   if [ "$__RL_SHELL" = zsh ]; then
     strftime -s day %Y-%m-%d $((end / 1000))
   else
@@ -543,9 +545,9 @@ __rl_record() {
     t=$trunc
     [ -n "$__rl_cut_hit" ] && t=true
     __rl_str "$REPLY"; j_cmd=$REPLY
-    printf -v line '{"v":1,"kind":"command","id":%s,"ts":%d,"dur_ms":%d,"exit":%d,"cmd":%s,"trunc":%s,"cwd":%s,"host":%s,"user":%s,"shell":"%s","pid":%d,"tty":%s,"session":%s,"block":%s,"actor":"%s","actor_src":%s}' \
+    printf -v line '{"v":1,"kind":"command","id":%s,"ts":%d,"dur_ms":%d,"exit":%d,"cmd":%s,"trunc":%s,"cwd":%s,"host":%s,"user":%s,"shell":%s,"pid":%d,"tty":%s,"session":%s,"block":%s,"actor":"%s","actor_src":%s}' \
       "$j_id" "$__rl_start" "$dur" "$rc" "$j_cmd" "$t" "$j_cwd" "$j_host" "$j_user" \
-      "$shell_label" "$$" "$j_tty" "$j_sess" "$j_block" "$__rl_actor_v" "$j_src"
+      "$j_shell" "$$" "$j_tty" "$j_sess" "$j_block" "$__rl_actor_v" "$j_src"
     __rl_bytes "$line"
     [ "$REPLY" -le 4000 ] && break
     cap=$((cap * 3 / 4))

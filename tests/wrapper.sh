@@ -100,13 +100,63 @@ PY
 check "--actor/--cwd/--shell recorded" '[ $? = 0 ]'
 run_wrap opts -- --actor=human --shell=sh -c 'true'; rc=$?
 check "--opt=value forms work" '[ "$rc" = 0 ]' "$rc"
-python3 -I - "$BASE/opts" <<'PY'
-import glob, json, sys
-recs = [json.loads(raw) for f in glob.glob(sys.argv[1] + "/data/commands/*.jsonl")
-        for raw in open(f, "rb").read().splitlines() if raw]
+recs "$BASE/opts" >"$BASE/opts.jsonl"
+python3 -I - "$BASE/opts.jsonl" <<'PY'
+import json, sys
+recs = [json.loads(raw) for raw in open(sys.argv[1], "rb").read().splitlines() if raw]
 assert recs[-1]["actor"] == "human" and recs[-1]["shell"] == "sh", recs[-1]
 PY
 check "--actor=human --shell=sh recorded" '[ $? = 0 ]' "$BASE/opts"
+
+# A --shell with a quote, backslash, newline and control byte must still
+# produce parseable JSON, with the value round-tripping (control bytes
+# become spaces, as __rl_esc does for every field).
+run_wrap shellq -- --shell $'a"b\\c\nd\x01e' echo hi; rc=$?
+check "quoted --shell run succeeds" '[ "$rc" = 0 ]' "$rc"
+recs "$BASE/shellq" >"$BASE/shellq.jsonl"
+python3 -I - "$BASE/shellq.jsonl" <<'PY'
+import json, sys
+recs = [json.loads(raw) for raw in open(sys.argv[1], "rb").read().splitlines() if raw]
+assert len(recs) == 1, recs
+assert recs[0]["shell"] == 'a"b' + chr(92) + 'c' + chr(10) + 'd e', recs[0]
+assert recs[0]["cmd"] == "echo hi", recs[0]
+PY
+check "--shell with quote/backslash/newline/control is valid JSON" '[ $? = 0 ]'
+long_shell=$(printf 's%.0s' $(seq 1 5000))
+run_wrap shellq -- --shell "$long_shell" echo hi; rc=$?
+check "long --shell run succeeds" '[ "$rc" = 0 ]' "$rc"
+recs "$BASE/shellq" >"$BASE/shellq.jsonl"
+python3 -I - "$BASE/shellq.jsonl" <<'PY'
+import json, sys
+recs = [json.loads(raw) for raw in open(sys.argv[1], "rb").read().splitlines() if raw]
+assert len(recs) == 2 and len(recs[-1]["shell"]) <= 128, recs[-1]
+PY
+check "over-long --shell is cut, record still parses" '[ $? = 0 ]'
+
+# A builtin child must not end the wrapper before the record is written.
+run_wrap exitb -- exit 3; rc=$?
+check "builtin exit 3 preserved" '[ "$rc" = 3 ]' "$rc"
+recs "$BASE/exitb" >"$BASE/exitb.jsonl"
+python3 -I - "$BASE/exitb.jsonl" <<'PY'
+import json, sys
+recs = [json.loads(raw) for raw in open(sys.argv[1], "rb").read().splitlines() if raw]
+assert len(recs) == 1 and recs[0]["exit"] == 3 and recs[0]["cmd"] == "exit 3", recs
+PY
+check "builtin exit 3 is recorded" '[ $? = 0 ]'
+
+# Invoked through a symlink in another directory (the PATH install).
+mkdir -p "$BASE/linkdir"
+ln -s "$ROOT/bin/rex-ledger-run" "$BASE/linkdir/rex-ledger-run"
+env -i HOME="$HOME" PATH="$PATH" TMPDIR="$TMPDIR" REX_LEDGER_DIR="$BASE/linked/data" \
+  "$BASE/linkdir/rex-ledger-run" echo via-symlink; rc=$?
+check "symlink invocation succeeds" '[ "$rc" = 0 ]' "$rc"
+recs "$BASE/linked" >"$BASE/linked.jsonl"
+python3 -I - "$BASE/linked.jsonl" <<'PY'
+import json, sys
+recs = [json.loads(raw) for raw in open(sys.argv[1], "rb").read().splitlines() if raw]
+assert len(recs) == 1 and recs[0]["cmd"] == "echo via-symlink", recs
+PY
+check "symlink invocation recorded" '[ $? = 0 ]'
 
 echo "== redaction and --no-redact"
 run_wrap redact -- echo 'token=ghp_abcdefghijklmnopqrstuvwxyz0123'; rc=$?
@@ -161,6 +211,10 @@ run_wrap usage -- --bogus echo hi >/dev/null 2>&1; rc=$?
 check "unknown option exits 2" '[ "$rc" = 2 ]' "$rc"
 run_wrap usage -- --actor robot echo hi >/dev/null 2>&1; rc=$?
 check "bad --actor exits 2" '[ "$rc" = 2 ]' "$rc"
+run_wrap usage -- --actor= echo hi >/dev/null 2>&1; rc=$?
+check "empty --actor= exits 2" '[ "$rc" = 2 ]' "$rc"
+run_wrap usage -- --actor '' echo hi >/dev/null 2>&1; rc=$?
+check "empty --actor exits 2" '[ "$rc" = 2 ]' "$rc"
 run_wrap usage -- --cwd >/dev/null 2>&1; rc=$?
 check "missing --cwd value exits 2" '[ "$rc" = 2 ]' "$rc"
 run_wrap usage -- --cwd "$BASE/no-such-dir" echo hi >/dev/null 2>&1; rc=$?

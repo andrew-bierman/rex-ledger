@@ -31,6 +31,7 @@ die_usage() { echo "rex-ledger-run: $1" >&2; usage; exit 2; }
 mode=argv
 cmd_str=
 actor=
+actor_given=0
 cwd=
 shell_label=
 no_redact=0
@@ -44,8 +45,8 @@ while [ $# -gt 0 ]; do
       mode=c; cmd_str=$2; shift 2; break ;;
     --actor)
       [ $# -ge 2 ] || die_usage "missing argument for --actor"
-      actor=$2; shift 2 ;;
-    --actor=*) actor=${1#--actor=}; shift ;;
+      actor=$2; actor_given=1; shift 2 ;;
+    --actor=*) actor=${1#--actor=}; actor_given=1; shift ;;
     --cwd)
       [ $# -ge 2 ] || die_usage "missing argument for --cwd"
       cwd=$2; shift 2 ;;
@@ -60,15 +61,23 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-case $actor in '' | human | agent) ;; *) die_usage "--actor must be human or agent" ;; esac
+if [ "$actor_given" = 1 ]; then
+  case $actor in human | agent) ;; *) die_usage "--actor must be human or agent" ;; esac
+fi
 if [ "$mode" = c ]; then
   [ -n "$cmd_str" ] || die_usage "-c needs a command string"
 else
   [ $# -gt 0 ] || { usage; exit 2; }
 fi
 
-# Resolve the hook next to this script, following a symlink in $0.
-script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P) || exit 2
+# Resolve the hook next to this script, following a symlink in $0 (the
+# natural PATH install): a symlink in another directory, or a chain of them.
+script_path=${BASH_SOURCE[0]}
+while [ -L "$script_path" ]; do
+  link=$(command readlink -- "$script_path") || exit 2
+  case $link in /*) script_path=$link ;; *) script_path=$(dirname -- "$script_path")/$link ;; esac
+done
+script_dir=$(cd -- "$(dirname -- "$script_path")" && pwd -P) || exit 2
 hook=$script_dir/../hooks/ledger.sh
 [ -f "$hook" ] || { echo "rex-ledger-run: hooks/ledger.sh not found next to $0" >&2; exit 2; }
 
@@ -107,7 +116,9 @@ fi
 if [ "$mode" = c ]; then
   bash -c "$cmd_str" rex-ledger-run "$@"
 else
-  "$@"
+  # A subshell: a builtin child (exit, exec, cd) must not end the wrapper
+  # before __rl_record runs.
+  ( "$@" )
 fi
 rc=$?
 
