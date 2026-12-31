@@ -78,6 +78,17 @@ Set hook variables before sourcing the hook, or in the shell. Set recorder varia
 
 Setting `redact_patterns`, `ignore_dirs` and the like only in `setup{}` protects nothing in snippets, because the recorder never sees `setup{}`. `setup{}` logs a warning for such options. The recorder logs the values it runs with when it starts. Check that line.
 
+## Wrapper for non-interactive shells
+
+`bin/rex-ledger-run` runs one command and appends it to the same JSONL ledger, for coding agents and scripts that never source the hook. It sources `hooks/ledger.sh` in library mode (`__RL_LIB_ONLY=1`) and calls the same `__rl_record`, so redaction, ignore lists, UTF-8 sanitization, the 4000-byte cap, atomic append and 700/600 permissions match the hook. The child's stdin, stdout and stderr pass through untouched and its exact exit status is returned.
+
+```sh
+rex-ledger-run [--actor human|agent] [--cwd DIR] [--shell NAME] [--no-redact] COMMAND [ARGS...]
+rex-ledger-run [--actor human|agent] [--cwd DIR] [--shell NAME] [--no-redact] -c COMMAND [ARGS...]
+```
+
+`--actor` sets `REX_LEDGER_ACTOR` for the record; without it the hook's env-var detection applies. `--cwd` changes directory before running, so the record's `cwd` is the target. `--shell` names the recorded `shell` field (default: the wrapper's shell). `--no-redact` sets `REX_LEDGER_REDACT=0`. Usage errors exit 2. `tests/wrapper.sh` covers this.
+
 ## How it works
 
 Three parts. Each is useful without the next.

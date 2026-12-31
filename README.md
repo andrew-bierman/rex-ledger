@@ -72,6 +72,17 @@ printf '%s\n' ledger-snippet-check
 
 Open the palette, run `ledger_search` (or press `ctrl+alt+h`), pick the command and choose **Show recorded output**.
 
+## Record one command without an interactive shell
+
+`bin/rex-ledger-run` runs one command and appends it to the same ledger, for agents and scripts in non-interactive shells that never source the hook. It uses the hook's redaction, ignore lists, byte cap and file permissions, passes the child's stdio through, and returns its exact exit status:
+
+```sh
+rex-ledger-run --actor agent --cwd /path/to/project echo hello
+rex-ledger-run -c 'make test' --actor agent
+```
+
+Options: `--actor human|agent`, `--cwd DIR`, `--shell NAME`, `--no-redact`, and `-c COMMAND`. See `docs/REFERENCE.md`.
+
 ## Secrets and privacy
 
 The ledger stores what you type. Treat `~/.local/share/rex-ledger` like your shell history.
