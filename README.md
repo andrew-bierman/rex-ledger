@@ -78,7 +78,7 @@ Open the palette, run `ledger_search` (or press `ctrl+alt+h`), pick the command 
 
 ```sh
 rex-ledger-run --actor agent --cwd /path/to/project echo hello
-rex-ledger-run -c 'make test' --actor agent
+rex-ledger-run --actor agent -c 'make test'
 ```
 
 Options: `--actor human|agent`, `--cwd DIR`, `--shell NAME`, `--no-redact`, and `-c COMMAND`. See `docs/REFERENCE.md`.

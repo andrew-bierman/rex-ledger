@@ -12,7 +12,7 @@
 #
 # The child's stdin, stdout and stderr pass through untouched and its
 # exact exit status is returned. The command is recorded after it exits,
-# with the directory it ended in, its exit code and duration, and the
+# with the directory it started in, its exit code and duration, and the
 # actor from --actor (or REX_LEDGER_ACTOR / the agent env vars, as the
 # hook does). Secrets are redacted unless --no-redact is given.
 set -u
